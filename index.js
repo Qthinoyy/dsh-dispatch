@@ -37,6 +37,7 @@ export const inject = ['tools', 'systemPrompt', 'commands', 'sessionController',
 const DEFAULTS = {
   maxBranches: 16,
   maxWorkers: 4,
+  eventWindowMessages: 60,
   reconcileAfterMs: 3000,
   stalledSeconds: 90,
   hungSeconds: 300,
@@ -181,12 +182,97 @@ function scopesOverlap(left, right) {
 
 export function apply(ctx, config = {}) {
   const cfg = Object.assign({}, DEFAULTS, config || {})
+  cfg.eventWindowMessages = Math.min(300, Math.max(20, Math.floor(Number(cfg.eventWindowMessages) || 60)))
   const copy = strings(pickLocale(cfg))
 
   const isOn = agent => agent !== undefined && readState().modes[agent.id] === true
   // Look services up at the point of use: a plugin composed earlier may already
   // be active while these optional services are still registering.
   const service = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined)
+
+  /* ------------------------------------------------- subagent accounting */
+  // maxWorkers caps dispatched branches only. A branch may still spawn its own
+  // subagents (especially with team enabled); we cannot block that from here,
+  // but we can make it visible: subscribe to host agent lifecycles and attribute
+  // each subagent to a branch by walking session.header.parentSession up to the
+  // branch's sessionId. Counts are in-memory since plugin start (best effort).
+  const subagentRecords = new Map()
+  const agentParts = (payload) => {
+    const agent = payload && payload.agent !== undefined ? payload.agent : payload
+    if (agent === null || typeof agent !== 'object') return undefined
+    const id = agent.id !== undefined ? agent.id : (agent.session && agent.session.id)
+    if (typeof id !== 'string' || id === '') return undefined
+    const header = agent.session && agent.session.header && typeof agent.session.header === 'object' ? agent.session.header : {}
+    return { id, header }
+  }
+  const trackAgentCreated = (payload) => {
+    try {
+      const parts = agentParts(payload)
+      if (parts === undefined) return
+      const origin = parts.header.origin
+      const depth = Number(parts.header.delegationDepth) || 0
+      if (origin !== 'subagent' && depth <= 0) return
+      subagentRecords.set(parts.id, {
+        id: parts.id,
+        parentSession: typeof parts.header.parentSession === 'string' ? parts.header.parentSession : null,
+        depth,
+        active: true,
+        seenAt: Date.now(),
+      })
+      if (subagentRecords.size > 600) {
+        for (const [key, rec] of subagentRecords) {
+          if (!rec.active) subagentRecords.delete(key)
+          if (subagentRecords.size <= 450) break
+        }
+      }
+    } catch { /* accounting must never break agent creation */ }
+  }
+  const trackAgentDisposed = (payload) => {
+    try {
+      const parts = agentParts(payload)
+      if (parts === undefined) return
+      const rec = subagentRecords.get(parts.id)
+      if (rec !== undefined) rec.active = false
+    } catch { /* ignore */ }
+  }
+  /** Attribute tracked subagents to branch keys `${dispatchId}:${branch}`. */
+  const subagentSummary = () => {
+    const branchBySession = new Map()
+    for (const dispatch of Object.values(readState().dispatches)) {
+      if (!Array.isArray(dispatch.branches)) continue
+      for (const entry of dispatch.branches) {
+        if (typeof entry.sessionId === 'string' && entry.sessionId !== '') branchBySession.set(entry.sessionId, `${dispatch.id}:${entry.branch}`)
+      }
+    }
+    const ownerBranch = (rec) => {
+      const visited = new Set()
+      let parent = rec.parentSession
+      while (typeof parent === 'string' && parent !== '' && !visited.has(parent)) {
+        visited.add(parent)
+        if (branchBySession.has(parent)) return branchBySession.get(parent)
+        const up = subagentRecords.get(parent)
+        if (up === undefined) return null
+        parent = up.parentSession
+      }
+      return null
+    }
+    const byBranch = {}
+    let active = 0
+    let seen = 0
+    for (const rec of subagentRecords.values()) {
+      const key = ownerBranch(rec)
+      if (key === null) continue
+      const slot = byBranch[key] || (byBranch[key] = { active: 0, seen: 0 })
+      slot.seen += 1
+      seen += 1
+      if (rec.active) { slot.active += 1; active += 1 }
+    }
+    return { active, seen, by_branch: byBranch }
+  }
+  const branchSubagents = (dispatchId, branch, summary) => {
+    const slot = summary.by_branch[`${dispatchId}:${branch}`]
+    return { active: slot ? slot.active : 0, seen: slot ? slot.seen : 0 }
+  }
 
   /** Bucket one runtime failure message into a cause the user can act on. */
   const classifyError = (message) => {
@@ -334,13 +420,15 @@ export function apply(ctx, config = {}) {
       readError = true
     }
     let events = []
+    let eventsTruncated = false
     try {
       const page = await ctx.sessionController.events({
         address: { kind: 'session', sessionId: entry.sessionId },
-        maxMessages: 60,
-        turnWindow: { minMessages: 60, minTurns: 2 },
+        maxMessages: cfg.eventWindowMessages,
+        turnWindow: { minMessages: cfg.eventWindowMessages, minTurns: 2 },
       }, signal)
       events = page && Array.isArray(page.records) ? page.records : []
+      eventsTruncated = page !== undefined && page !== null && page.hasMore === true
     } catch {
       readError = true
     }
@@ -374,6 +462,7 @@ export function apply(ctx, config = {}) {
       else if (entry.outcome === 'interrupted') effectiveStatus = 'aborted'
       else if (entry.outcome === 'done' && (folded.status === 'unknown' || readError)) effectiveStatus = 'idle'
     }
+    const sub = branchSubagents(dispatch.id, entry.branch, subagentSummary())
     return Object.assign({
       branch: entry.branch,
       title: entry.title,
@@ -394,6 +483,10 @@ export function apply(ctx, config = {}) {
       error: entry.error || folded.error || '',
       errorKind: (entry.error || folded.error) ? (entry.errorKind || classifyError(entry.error || folded.error)) : '',
       tokens: folded.tokens,
+      windowMessages: cfg.eventWindowMessages,
+      windowTruncated: eventsTruncated,
+      subagentsActive: sub.active,
+      subagentsSeen: sub.seen,
     })
   }
 
@@ -560,6 +653,7 @@ export function apply(ctx, config = {}) {
         reportPath: entry.reportPath,
         ownerLabel: dispatch.ownerSessionId,
         createdAt: new Date(dispatch.createdAt).toISOString(),
+        team,
       })
       fs.writeFileSync(path.join(root, branchName, 'task.md'), payload, 'utf8')
       await ctx.sessionController.prompt({
@@ -822,6 +916,9 @@ export function apply(ctx, config = {}) {
     if (reason.kind === 'interrupted') return 'interrupted'
     return ''
   }
+
+  ctx.on('agent/created', trackAgentCreated)
+  ctx.on('agent/disposed', trackAgentDisposed)
 
   ctx.on('session/event', (session, event) => {
     if (!event || event.type !== 'turn/end') return
@@ -1442,6 +1539,8 @@ export function apply(ctx, config = {}) {
         board: { type: 'string', required: true },
         branches: { type: 'array', required: true, items: STATUS_BRANCH_SCHEMA },
         tokens: { type: 'object', required: true, additionalProperties: true, properties: {} },
+        agents: { type: 'object', required: true, additionalProperties: true, properties: {} },
+        window: { type: 'object', required: true, additionalProperties: true, properties: {} },
       },
     }),
     async execute(args, exec) {
@@ -1467,10 +1566,13 @@ export function apply(ctx, config = {}) {
           steps: sum.steps + t.steps,
         }
       }, { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, steps: 0 })
+      const agentsSummary = subagentSummary()
       return {
         dispatch_id: dispatch.id,
-        board: buildBoard(rows),
+        board: buildBoard(rows, agentsSummary),
         tokens,
+        agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
+        window: { messages: cfg.eventWindowMessages, truncated: rows.some(row => row.windowTruncated === true) },
         branches: rows.map(row => ({
           branch: row.branch,
           status: row.status,
@@ -1485,6 +1587,9 @@ export function apply(ctx, config = {}) {
           outcome: row.outcome || '',
           error: row.error || '',
           error_kind: row.errorKind || '',
+          subagents_active: Number(row.subagentsActive) || 0,
+          subagents_seen: Number(row.subagentsSeen) || 0,
+          window_truncated: row.windowTruncated === true,
           ...(row.tokens ? { tokens: row.tokens } : {}),
         })),
       }
@@ -1509,6 +1614,8 @@ export function apply(ctx, config = {}) {
         summary: { type: 'string', required: true },
         board: { type: 'string', required: true },
         branches: { type: 'array', required: true, items: STATUS_BRANCH_SCHEMA },
+        agents: { type: 'object', required: true, additionalProperties: true, properties: {} },
+        window: { type: 'object', required: true, additionalProperties: true, properties: {} },
       },
     }),
     async execute(args, exec) {
@@ -1550,12 +1657,15 @@ export function apply(ctx, config = {}) {
       const settled = isSettled(dispatch.branches)
       const rows = []
       for (const entry of dispatch.branches) rows.push(await readRow(dispatch, entry, exec.signal))
+      const agentsSummary = subagentSummary()
       return {
         dispatch_id: dispatch.id,
         settled,
         timed_out: !settled,
         summary: `${rows.length} 支：${rows.map(row => `${row.branch} ${row.status}${row.outcome ? `/${row.outcome}` : ''}`).join('，')}`,
-        board: buildBoard(rows),
+        board: buildBoard(rows, agentsSummary),
+        agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
+        window: { messages: cfg.eventWindowMessages, truncated: rows.some(row => row.windowTruncated === true) },
         branches: rows.map(row => ({
           branch: row.branch,
           status: row.status,
@@ -1567,6 +1677,9 @@ export function apply(ctx, config = {}) {
           error: row.error || '',
           error_kind: row.errorKind || '',
           outcome: row.outcome || '',
+          subagents_active: Number(row.subagentsActive) || 0,
+          subagents_seen: Number(row.subagentsSeen) || 0,
+          window_truncated: row.windowTruncated === true,
           ...(row.tokens ? { tokens: row.tokens } : {}),
         })),
       }
@@ -1737,6 +1850,8 @@ export function apply(ctx, config = {}) {
         conflicts: { type: 'array', required: true, items: { type: 'object', additionalProperties: true, properties: {} } },
         summary: { type: 'string', required: true },
         tokens: { type: 'object', required: true, additionalProperties: true, properties: {} },
+        agents: { type: 'object', required: true, additionalProperties: true, properties: {} },
+        window: { type: 'object', required: true, additionalProperties: true, properties: {} },
       },
     }),
     async execute(args, exec) {
@@ -1767,7 +1882,11 @@ export function apply(ctx, config = {}) {
       const batchRoot = dispatchRoot(dispatch)
       const reportPath = path.join(batchRoot, 'REPORT.md')
       const exists = fs.existsSync(batchRoot)
-      const report = buildReport({ dispatch, rows, measure, rootMissing: !exists })
+      const agentsSummary = subagentSummary()
+      const report = buildReport({
+        dispatch, rows, measure, rootMissing: !exists,
+        windowMessages: cfg.eventWindowMessages, agents: agentsSummary,
+      })
       const reason = args.write_report === false
         ? 'write_report:false'
         : !exists
@@ -1796,17 +1915,23 @@ export function apply(ctx, config = {}) {
       const counts = report.counts
       const tk = report.tokens
       const tokenText = tk && tk.steps > 0 ? `；Token 输入 ${tk.input}（缓存 ${tk.cacheRead}${tk.cacheWrite ? `+写 ${tk.cacheWrite}` : ''}）/ 输出 ${tk.output} / 合计 ${tk.total}` : ''
-      const summary = `${rows.length} 支：完成 ${counts.done}，部分 ${counts.partial}，阻塞 ${counts.blocked}，改向 ${counts.changed}，中止 ${counts.aborted}，无结果 ${counts.missing}，不合格 ${counts.invalid}，排队 ${counts.queued}，取消 ${counts.cancelled}；缺口 ${report.gaps.length}，写冲突 ${report.conflicts.length}，遗留 ${report.followUps.items} 条（${report.followUps.branches} 支）${tokenText}`
+      const truncatedBranches = rows.filter(row => row.windowTruncated === true).map(row => row.branch)
+      const caveatText = truncatedBranches.length > 0
+        ? `；注意：事件窗口（最近 ${cfg.eventWindowMessages} 条消息）已截断：${truncatedBranches.join('、')}，更早的 Token/人工介入可能漏计`
+        : ''
+      const summary = `${rows.length} 支：完成 ${counts.done}，部分 ${counts.partial}，阻塞 ${counts.blocked}，改向 ${counts.changed}，中止 ${counts.aborted}，无结果 ${counts.missing}，不合格 ${counts.invalid}，排队 ${counts.queued}，取消 ${counts.cancelled}；缺口 ${report.gaps.length}，写冲突 ${report.conflicts.length}，遗留 ${report.followUps.items} 条（${report.followUps.branches} 支）${tokenText}${caveatText}`
       return {
         dispatch_id: dispatch.id,
         report_path: write ? reportPath : '',
         written: write,
         ...(reason === undefined ? {} : { reason }),
-        board: buildBoard(rows),
+        board: buildBoard(rows, agentsSummary),
         gaps: report.gaps,
         conflicts: report.conflicts,
         summary,
         tokens: report.tokens,
+        agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
+        window: { messages: cfg.eventWindowMessages, truncated: truncatedBranches.length > 0 },
       }
     },
   })))
@@ -1894,26 +2019,28 @@ export function apply(ctx, config = {}) {
     if (typeof entry.sessionId !== 'string' || entry.sessionId === '') return null
     const cached = boardTokenCache.get(entry.sessionId)
     const now = Date.now()
-    if (!running && cached !== undefined && now - cached.at < 15000) return cached.tokens
+    if (!running && cached !== undefined && now - cached.at < 15000) return cached
     try {
       const page = await ctx.sessionController.events({
         address: { kind: 'session', sessionId: entry.sessionId },
-        maxMessages: 60,
-        turnWindow: { minMessages: 60, minTurns: 2 },
+        maxMessages: cfg.eventWindowMessages,
+        turnWindow: { minMessages: cfg.eventWindowMessages, minTurns: 2 },
       }, internalSignal())
       const tokens = sumTokens(page && Array.isArray(page.records) ? page.records : [])
-      boardTokenCache.set(entry.sessionId, { at: now, tokens: tokens || null })
+      const record = { at: now, tokens: tokens || null, truncated: page !== undefined && page !== null && page.hasMore === true }
+      boardTokenCache.set(entry.sessionId, record)
       if (boardTokenCache.size > 200) {
         for (const key of [...boardTokenCache.keys()].slice(0, boardTokenCache.size - 200)) boardTokenCache.delete(key)
       }
-      return tokens || null
+      return record
     } catch {
-      return cached ? cached.tokens : null
+      return cached || null
     }
   }
 
   const boardData = async () => {
     const state = readState()
+    const agentsSummary = subagentSummary()
     const pendingList = Object.values(state.approvals || {}).filter(item => item && item.decision === undefined)
     const raw = Object.values(state.dispatches)
       .filter(item => item && Array.isArray(item.branches))
@@ -1948,7 +2075,8 @@ export function apply(ctx, config = {}) {
         let outcome = entry.outcome || (legacy ? 'legacy' : '')
         if (sessionGone && (stateName === 'running' || stateName === 'queued')) stateName = 'lost'
         const running = stateName === 'running'
-        const tokens = (sessionAlive === true || !hasSession) ? await branchTokens(entry, running) : null
+        const tokenInfo = (sessionAlive === true || !hasSession) ? await branchTokens(entry, running) : null
+        const sub = branchSubagents(dispatch.id, entry.branch, agentsSummary)
         const approval = (() => {
           const hit = pendingList.find(item => item.dispatchId === dispatch.id && item.branch === entry.branch)
           return hit === undefined ? null : { id: hit.id, toolName: hit.toolName, reason: hit.reason || '', createdAt: hit.createdAt }
@@ -1970,7 +2098,10 @@ export function apply(ctx, config = {}) {
           result: resultInfo,
           error: entry.error || '',
           errorKind: entry.errorKind || '',
-          tokens: tokens || null,
+          tokens: tokenInfo && tokenInfo.tokens ? tokenInfo.tokens : null,
+          windowTruncated: tokenInfo ? tokenInfo.truncated === true : false,
+          subagentsActive: sub.active,
+          subagentsSeen: sub.seen,
           approval,
         })
       }
@@ -2022,6 +2153,8 @@ export function apply(ctx, config = {}) {
       maxBranches: Math.max(1, Number(cfg.maxBranches) || 16),
       totals,
       approvals: pendingList.map(item => ({ id: item.id, dispatchId: item.dispatchId, branch: item.branch, toolName: item.toolName, reason: item.reason || '', createdAt: item.createdAt })),
+      agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
+      windowMessages: cfg.eventWindowMessages,
       dispatches,
     }
   }

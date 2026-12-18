@@ -37,6 +37,10 @@ window.__ModuleLoader__.load({
       tokenCache: '缓存',
       tokenOut: '出',
       tokenWrite: '写缓',
+      subagents: '子代理(活跃/累计)',
+      notCounted: '不占名额',
+      subagentShort: '子代理',
+      windowTruncatedShort: '窗口已截断',
       noTokens: '尚无 Token 数据',
       sRunning: '运行中', sQueued: '排队', sCancelled: '已取消', sFailed: '失败', sDone: '完成', sBlocked: '阻塞', sAborted: '中止', sHistory: '历史/已结束', sLost: '会话已删除',
       stRunning: '进行中', stCollected: '已收集', stEnded: '已结束', stFailed: '失败', stOrphaned: '会话已删除', stLegacy: '历史记录', stLegacyOrphaned: '历史记录 · 已删除',
@@ -78,6 +82,10 @@ window.__ModuleLoader__.load({
       tokenCache: 'cache',
       tokenOut: 'out',
       tokenWrite: 'write',
+      subagents: 'subagents (active/seen)',
+      notCounted: 'not counted',
+      subagentShort: 'subagents',
+      windowTruncatedShort: 'window truncated',
       noTokens: 'no token data yet',
       sRunning: 'Running', sQueued: 'Queued', sCancelled: 'Cancelled', sFailed: 'Failed', sDone: 'Done', sBlocked: 'Blocked', sAborted: 'Aborted', sHistory: 'History/ended', sLost: 'Session deleted',
       stRunning: 'active', stCollected: 'collected', stEnded: 'ended', stFailed: 'failed', stOrphaned: 'session deleted', stLegacy: 'legacy', stLegacyOrphaned: 'legacy · deleted',
@@ -162,6 +170,8 @@ window.__ModuleLoader__.load({
       if (verdict) meta.push(`${t('result')}：${verdict}`)
       if (entry.permission) meta.push(`${t('perm')}：${entry.permission}`)
       if (entry.team) meta.push(`${t('team')}：${entry.team}`)
+      if (Number(entry.subagentsActive) > 0 || Number(entry.subagentsSeen) > 0) meta.push(`${t('subagentShort')} ${Number(entry.subagentsActive) || 0}/${Number(entry.subagentsSeen) || 0}（${t('notCounted')}）`)
+      if (entry.windowTruncated === true) meta.push(t('windowTruncatedShort'))
       const token = entry.tokens
       return h('div', { style: styles.row },
         h('span', { style: styles.name }, entry.branch),
@@ -229,13 +239,15 @@ window.__ModuleLoader__.load({
       const hiddenCount = base.length - shown.length
       const totals = (data && data.totals) || { running: 0, queued: 0, activeBatches: 0 }
       const pendingCount = (data && Array.isArray(data.approvals)) ? data.approvals.length : 0
+      const agents = data && data.agents && typeof data.agents === 'object' ? data.agents : null
+      const agentText = agents ? ` · ${t('subagents')} ${Number(agents.active) || 0}/${Number(agents.seen) || 0}（${t('notCounted')}）` : ''
 
       return h('div', { style: styles.root, 'data-panel': PANEL_ID },
         h('div', { style: styles.header },
           h('div', null,
             h('div', { style: styles.title }, t('title')),
             h('div', { style: styles.muted },
-              `${t('capWorkers')} ${data ? data.maxWorkers : '—'} · ${t('capBatch')} ${data ? data.maxBranches : '—'} · ${t('running')} ${totals.running} · ${t('queued')} ${totals.queued} · ${t('activeBatches')} ${totals.activeBatches}${pendingCount > 0 ? ` · ${t('pending')} ${pendingCount}` : ''}`),
+              `${t('capWorkers')} ${data ? data.maxWorkers : '—'} · ${t('capBatch')} ${data ? data.maxBranches : '—'} · ${t('running')} ${totals.running} · ${t('queued')} ${totals.queued} · ${t('activeBatches')} ${totals.activeBatches}${pendingCount > 0 ? ` · ${t('pending')} ${pendingCount}` : ''}${agentText}`),
           ),
           h('button', { type: 'button', style: styles.button, onClick: load }, state.status === 'refreshing' ? t('refreshing') : t('refresh')),
         ),

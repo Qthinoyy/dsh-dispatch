@@ -372,4 +372,32 @@ const abortedWithDoneResult = buildReport({
 })
 ok('aborted branch with a self-reported done result counts partial', abortedWithDoneResult.counts.partial === 1 && abortedWithDoneResult.counts.done === 0 && abortedWithDoneResult.gaps.some(gap => gap.kind === 'runtime-downgrade'))
 
+/* 0.7.0: team guidance, accounting visibility, event-window disclosure, boundary caveats */
+const payloadOff = buildTaskPayload({
+  dispatchId: 'd1', branch: 'b1', total: 2, goal: 'g', writeScopes: ['src/a'], reportPath: 'r', team: 'off',
+})
+const payloadOn = buildTaskPayload({
+  dispatchId: 'd1', branch: 'b1', total: 2, goal: 'g', writeScopes: ['src/a'], reportPath: 'r', team: 'on',
+})
+ok('team off asks branches not to spawn subagents', payloadOff.includes('未启用 Team') && payloadOff.includes('不要调用 `subagent`'))
+ok('team on allows subagents but warns they are not counted', payloadOn.includes('不占') && payloadOn.includes('maxWorkers 只数派发分支') && payloadOn.includes('建议每支 ≤2'))
+
+const boundaryRow = {
+  branch: 'b1', title: 'A', goal: 'g', status: 'done', reportPath: 'r',
+  result: { status: 'done', target: 'unchanged', summary: 'ok', files: [] },
+  stale: false, intervened: false, foreignMessages: 0,
+  windowTruncated: true, subagentsActive: 1, subagentsSeen: 2,
+}
+const boundaryReport = buildReport({
+  dispatch, rows: [boundaryRow], windowMessages: 120,
+  agents: { active: 1, seen: 3, by_branch: { 'd1:b1': { active: 1, seen: 2 } } },
+})
+ok('report uses the configured token window in heading and caveat', boundaryReport.markdown.includes('## Token 用量（最近 120 条消息窗口内统计）') && boundaryReport.markdown.includes('最近 120 条消息窗口'))
+ok('report discloses a truncated event window', boundaryReport.markdown.includes('本次窗口已截断：b1') && boundaryReport.markdown.includes('窗口已截断') && boundaryReport.markdown.includes('可能漏计'))
+ok('report discloses branch subagents and that they do not consume maxWorkers', boundaryReport.markdown.includes('活跃 1，累计 2（不占 maxWorkers 名额）') && boundaryReport.markdown.includes('本插件启动以来观测到活跃 1、累计 3'))
+ok('report states shared workdir, manual merge, heuristic causes and switch boundary', boundaryReport.markdown.includes('没有 worktree 隔离') && boundaryReport.markdown.includes('本报告不自动合并') && boundaryReport.markdown.includes('关键词启发式') && boundaryReport.markdown.includes('不是安全边界'))
+const plainBridgeBoard = buildBoard([{ ...boundaryRow, status: 'running' }])
+const withAgentsBoard = buildBoard([{ ...boundaryRow, status: 'running' }], { active: 2, seen: 4 })
+ok('board text shows subagent counts only when the tracker reports them', !plainBridgeBoard.includes('子代理') && withAgentsBoard.includes('活跃 2，累计 4') && withAgentsBoard.includes('不占 maxWorkers 名额'))
+
 console.log(`verify-model: ${checked} checks passed`)

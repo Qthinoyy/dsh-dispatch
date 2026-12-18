@@ -19,7 +19,7 @@
 | 层 | 位置 | 作用 |
 |---|---|---|
 | L1 总闸 | Plugins 页启用/禁用 | 整个功能在不在 |
-| L2 默认值 | `cordis.patch.yml` 的 config | `maxBranches`（16）/ `maxWorkers`（4）/ `reconcileAfterMs`（3000，内部兜底阈值）/ `approvalBridge` / `approvalTimeoutSeconds` / `approvalNotify` / `stalledSeconds` / `hungSeconds` / `reservedPaths` / `locale` |
+| L2 默认值 | `cordis.patch.yml` 的 config | `maxBranches`（16）/ `maxWorkers`（4）/ `eventWindowMessages`（60，夹取 20–300）/ `reconcileAfterMs`（3000，内部兜底阈值）/ `approvalBridge` / `approvalTimeoutSeconds` / `approvalNotify` / `stalledSeconds` / `hungSeconds` / `reservedPaths` / `locale` |
 | L3 会话级 | `/dispatch on` / `/dispatch off` / `dispatch_mode` | 本会话是否放行派发/投递/汇总调用、是否注入分发约定（工具始终在列表里） |
 | L4 单次 | 每次调用 | 这一次派不派、派几支 |
 
@@ -113,6 +113,15 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
   - 批次：`legacy` / `legacy-orphaned`（或 `orphaned`）、`active`（存活分支有 running/queued）→ `running`、全会话消失 → `orphaned`、`dispatch.status` → failed/collected/ended；`orphaned = 所有分支 sessionGone`；  
   - 返回 `counts`（每批）、`totals`（running/queued/settled/batches/activeBatches/orphanedBatches，仅存活分支计入 running/queued）、`maxWorkers`、`maxBranches`、`approvals`；进行中优先、其余 createdAt 倒序。  
   - 客户端：`state` 为 `legacy` 的一律显示“历史/已结束”；其余按 `state` 优先（lost/queued/running）再 `outcome`；默认过滤 `orphaned` 或 `legacy` 批次并提供“显示已删除/历史批次 (N)”切换（计数为两者并集）；默认展示前 8 个可展开；失败行显示 error/errorKind、Token、待审批、会话已删除/旧版本标记；`document.hidden` 时跳过轮询。
+
+## 边界透明化与子代理可见性（0.7.0）
+
+- **子代理真实记账（不能硬限流，但让账可见）**：`maxWorkers` 仍只数派发分支；分支内自开的子代理不占名额。插件订阅宿主 `agent/created` / `agent/disposed`（同「黑心包工头」的全局观测），只记录 `session.header.origin === 'subagent' || delegationDepth > 0` 的 agent；按 `session.header.parentSession` 沿 `subagentRecords` 向上走，直到遇到某个派发分支的 `sessionId`（`${dispatchId}:${branch}`）——嵌套子代理因此也归到同一分支。记录 `{parentSession, depth, active, seenAt}` 于内存 Map（上限 ~600，清理已结束项）；`subagentSummary()` 按分支聚合 `{active, seen}`；插件重载后清零。
+  - 输出：`branchTokens` 之外新增 `agents`；`dispatch_status`/`dispatch_wait`/`dispatch_collect` 返回顶层 `agents: {active, seen, by_branch}` 与每支 `subagents_active`/`subagents_seen`，`dispatch_collect` 另写进 `REPORT.md` 逐支与「口径与边界」节；`boardData` 返回 `agents` 与每支 `subagentsActive`/`subagentsSeen`；文本看板末尾追加「子代理（分支内自开，不占 maxWorkers 名额）：活跃 X，累计 Y」；看板顶部显示「子代理(活跃/累计)（不占名额）」，分支行显示子代理计数。
+  - 行为引导：`buildTaskPayload(team)`——`team === 'on'|'inherit'` 时提示“允许使用 Team/子代理，但不占名额、建议每支 ≤2”；`team: 'off'` 时任务包明确写“未启用 Team：不要调用 `subagent`/`subagent_fork` 等自开子代理，确有需要写进 open 由发起方决定是否 team:on”。这是指令层，不是硬拦截；`team: off` 仍保留宿主 `subagent` 工具。
+- **事件窗口可配 + 截断披露**：`eventWindowMessages` 默认 60（20–300），统一用于 `readRow` 的 `events({maxMessages, turnWindow})`、看板 `branchTokens`；`readRow` 读取 `page.hasMore` 得 `windowTruncated`。`dispatch_status`/`dispatch_wait`/`dispatch_collect` 顶层 `window: {messages, truncated}`；每支 `window_truncated`；`dispatch_collect` 摘要追加“事件窗口（最近 N 条消息）已截断：bX，更早的 Token/人工介入可能漏计”；`REPORT.md` 的 Token 节标题与逐支/窗口说明用配置值，并新增「## 口径与边界」。
+- **REPORT.md「口径与边界」固定四段**：失败分类为关键词启发式；Token/人工介入只覆盖最近 N 条窗口（截断点名）；`maxWorkers` 只数派发分支、子代理另计（本插件启动以来活跃/累计）；共享工作目录、无 worktree、不自动合并、`write_scopes` 只做预检与事后冲突；开关不是安全边界（真正的边界是权限/沙箱/审批/保留路径）。
+- **测试**：`verify-model` 94→101（task payload team 引导、报告窗口标题/截断/子代理/边界章节、看板子代理行）；`verify-resilience` 55→65（模拟 `agent/created`/`agent/disposed`：单层与嵌套子代理归属、dispose 后活跃降/累计留、status/board/collect agents；`eventsHasMore` 触发截断；`eventWindowMessages: 120` 配置贯穿 status/collect/REPORT；REPORT 边界章节）；合计 **356**。
 
 ## 复核修正（0.5.1：4 个独立复核代理后的加固）
 

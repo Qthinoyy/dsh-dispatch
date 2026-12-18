@@ -6,6 +6,7 @@
         stalledSeconds: 90
         hungSeconds: 300
         maxWorkers: 4
+        eventWindowMessages: 60
         reconcileAfterMs: 3000
         approvalBridge: true
         approvalNotify: true

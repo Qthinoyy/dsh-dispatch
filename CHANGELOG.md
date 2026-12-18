@@ -1,5 +1,16 @@
 # 更新记录
 
+## 0.7.0
+
+> 针对「共享工作目录/手工合并、并发与子代理账算不清、判定启发式、开关边界」四点反馈的透明化与可观测加固（不改变既有队列/审批语义）。
+
+- **子代理真实记账（可见性）**：`maxWorkers` 仍只数派发分支。新增对宿主 `agent/created` / `agent/disposed` 的订阅，按 `session.header.parentSession` 把 `origin=subagent`（含嵌套）归属到分支，内存统计活跃/累计（插件重载清零）。`dispatch_status` / `dispatch_wait` / `dispatch_collect` 输出顶层 `agents: {active, seen, by_branch}` 与每支 `subagents_active` / `subagents_seen`；`REPORT.md`、文本看板、`boardData`（看板顶部「子代理(活跃/累计)（不占名额）」、分支行）同步展示。**只让账可见，不是硬限流**；硬并发需在模型/宿主机层压。
+- **team 任务包引导**：`team: "off"` 的分支任务包明确写“未启用 Team：不要调用 `subagent`/`subagent_fork` 等自开子代理，确有需要写进 `open` 由发起方决定是否 `team:on`”；`team: on|inherit` 允许并提示子代理不占名额、建议每支 ≤2（指令约束，不是硬拦截；`subagent` 工具仍在）。
+- **事件窗口可配置 + 截断披露**：新增 `eventWindowMessages`（默认 60，夹取 20–300），统一用于 `readRow` 与看板 Token 读取；`page.hasMore` 记为每支 `window_truncated`；status/wait/collect 返回顶层 `window: {messages, truncated}`；`collect.summary` 在截断时追加“事件窗口（最近 N 条消息）已截断：bX…，更早的 Token/人工介入可能漏计”；`REPORT.md` Token 节标题与逐支/窗口说明跟随配置值。
+- **`REPORT.md` 新增「## 口径与边界」**（固定四段，报告自带声明）：失败分类为关键词启发式；Token/人工介入只覆盖最近 N 条窗口（截断点名）；`maxWorkers` 只数派发分支、子代理另计（给观测计数）；共享工作目录/无 worktree/不自动合并、`write_scopes` 只做预检与事后冲突；开关不是安全边界（真正边界是权限/沙箱/审批/保留路径）。
+- **文档与配置**：README「已知限制/口径与边界」、DETAIL、DESIGN（含 0.7.0 设计小节）更新；`cordis.patch.yml`/README 示例加 `eventWindowMessages: 60`；明确 worktree 隔离不在 0.x、合并仍手工、开关仅行为约定。
+- **测试**：model 94→101（team payload 引导、报告窗口/截断/子代理/边界章节、看板子代理行）；resilience 55→65（模拟单层/嵌套子代理创建与销毁、归属与计数、status/board/collect 的 agents；`eventsHasMore` 截断、`eventWindowMessages: 120` 贯穿 REPORT；边界章节）；合计 smoke 10 / model 101 / host 85 / queue 51 / bridge 44 / resilience 65 = **356**。
+
 ## 0.6.0
 
 - **审批系统 Toast（同「黑心包工头」的提醒通道）**：审批请求进入 pending 时，插件通过宿主 `notify` 工具（`@local/dsh-desktop-kit` 提供的 Windows Toast；黑心包工头卡住提醒的同一路）发系统通知：标题「贪心包工头 · 待审批（分支 b1）」，正文含分支、工具、原因、审批 `ap-…`、批次 id，并提示回到发起对话在卡片点「允许一次 / 拒绝」。

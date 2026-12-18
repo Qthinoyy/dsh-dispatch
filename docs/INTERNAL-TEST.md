@@ -1,18 +1,18 @@
-# 「贪心的包工头」内部测试说明（v0.6.0）
+# 「贪心的包工头」内部测试说明（v0.7.0）
 
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
 包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `^0.3.0-rc.1`（实测运行版本 `0.3.0-rc.3`）
-上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.6.0`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`、Release `v0.6.0`（tgz + SHA256SUMS）；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.0`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`、Release `v0.7.0`（tgz + SHA256SUMS）；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
 
 ## 安装
 
 ```powershell
 # 推荐：从 npm 安装（发布未满 24h 时带版本号）
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.6.0
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.0
 
 # 或从 Release / tgz 资产安装
-dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.6.0.tgz
+dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.0.tgz
 ```
 
 装完在插件页确认「贪心的包工头」已启用（`application: applied`），或把包名加入该 profile 的 `dsh.profile.bundles`，重启 profile 或让插件管理器热加载。**装好后刷新一次页面**以加载 `client.js` 的新看板名称、状态修正与审批卡片 body。
@@ -55,6 +55,9 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 | 贪心包工头任务看板（侧边栏） | 图标/标题均为「贪心包工头任务看板」。进行中批次排最前、其余倒序（默认展示最多 8 个，可展开/收起）；顶部：并发上限、单批上限（16）、运行/排队（仅存活会话）、进行中批次、待审批数；分支行：状态徽标、结果判定+摘要、依赖、权限/Team、待审批（工具 + `ap-…`）、失败原因+分类、Token（入/缓存读/缓存写/出）、会话尾号。每 4 秒刷新（后台标签暂停） |
 | 看板状态归一化 | 旧版本记录（无 `state`）→ 徽标“历史/已结束” + 旧版本记录，**不显示运行中**；会话已被删的旧批次 → 批次 `orphaned`/`legacy-orphaned`，默认**隐藏**，底部「显示已删除/历史批次 (N)」（N 为 orphaned ∪ legacy）才显示，并标「会话已删除」。删除一个正在跑的分支会话（且不是 pending 审批）→ 约 5–10 秒（连续两次 `session/not-found`，间隔 ≥3 秒）收敛为 failed（`会话不存在/已删除`），依赖者取消，看板不再计运行。仅 `state()` 瞬时超时/报错**不会**判 failed（≥6 次/≥20 秒才记 `状态读取失败`）。冷会话（host 重启/卸载后 `active:false`）按本轮 `turn/end` 收敛：completed→done；无本轮 `turn/end`→failed（`会话中断/已卸载`），绝不谎报完成；等按钮审批的分支不被 reconcile 结算 |
 | 失败诊断 | 各类 `turn/end`：error（如 `Connect Timeout` → `连接/请求超时`；429 → `限流（429）`；context → `上下文超限`）、`max-tokens` → **failed** + `输出超限（max-tokens）`、`aborted` → aborted、`blocked` → blocked；`forked`/未知 → failed。`dispatch_status` 分支含 `error`/`error_kind`；`dispatch_collect` failed 缺口带 `[分类] 原因`；`REPORT.md` 带原因；`max-tokens` 的依赖者被取消 |
+| 子代理可见性与资源口径（0.7.0） | `maxWorkers` 只数派发分支。分支内自开子代理（`subagent` 工具，即使 `team:off` 仍存在）通过宿主 `agent/created`/`agent/disposed` 统计：`dispatch_status`/`dispatch_collect` 返回 `agents: {active, seen, by_branch}` 与每支 `subagents_active`/`subagents_seen`；看板顶部显示「子代理(活跃/累计)（不占名额）」、分支行有计数；`REPORT.md` 与文本看板同样显示。嵌套子代理（父为子代理）归到同一分支。子代理 dispose 后活跃减、累计保留；插件重载计数清零。`team:off` 分支任务包明确写“不要自开子代理”；`team:on` 允许并提示建议每支 ≤2。**这是可见性不是硬上限** |
+| 事件窗口与截断披露（0.7.0） | 配置 `eventWindowMessages`（默认 60，可配 20–300）：调大后 `dispatch_status`/`dispatch_collect` 的 `window.messages` 等于设置值，`REPORT.md` 标题与口径节显示对应数字。把 fake `events.hasMore` 置真：`dispatch_status.window.truncated`、分支 `window_truncated`、`dispatch_collect.window.truncated` 为 true，`collect.summary` 追加「事件窗口（最近 N 条消息）已截断：bX…」，`REPORT.md` 出现「本次窗口已截断：b1」「可能漏计」 |
+| 口径与边界（0.7.0） | `dispatch_collect` 写出的 `REPORT.md` 固定含「## 口径与边界」：失败分类为关键词启发式；Token/人工介入只覆盖最近 N 条窗口（截断点名）；maxWorkers 不计子代理并给观测计数；共享工作目录/无 worktree/不自动合并，write_scopes 只做预检与事后冲突；开关不是安全边界。文件仍含实测 diff 与冲突清单 |
 | Token 用量 | 分支有模型调用后：`dispatch_status` 的 `tokens`（逐支与合计，含 `input`/`cacheRead`/`cacheWrite`/`output`/`total`/`steps`）非零；`dispatch_collect` 的 `tokens` 与 summary 尾部「Token 输入 …（缓存 …+写 …）/ 输出 … / 合计 …」；`REPORT.md`「## Token 用量」逐支+合计，缓存写非零时显示，**分项之和=合计**；看板逐支显示。只统计最近 60 条消息窗口的 `assistant/message.usage`，不是账单 |
 | `dispatch_wait` | 有分支仍在跑时调用：阻塞到全部分支结算后返回 `settled:true, timed_out:false` 与当前 board/逐支状态（`branches` 含 error/error_kind/tokens）；到点未结算返回 `timed_out:true` 并带当前 board；已结算/旧记录批次立即返回；等待期间不取消/不唤醒分支；**等到结算时不再另发一条汇总消息**（避免多一轮），超时则之后照常回流；`timeout_seconds` 默认 30、0.05–300 |
 | 审批桥（按钮卡片） | 发起会话保持 `workspace-write`（ask）。**直接说普通任务**即可，例如「在 Downloads 创建一个空文件」（不要写“禁止提权/不要绕过”）。分支首次被沙箱拒绝后，工具结果带【权限不足时的下一步】，分支自动带 `sandbox_permissions: "danger-full-access"` + `justification` 重试 → 发起会话收到含 `approval_id` 的桥消息 → 回复末尾写 `action-card`，下方出现带「允许一次 / 拒绝」按钮的卡片（`approval: ap-…`）。点「允许一次」→ 分支那次调用以提权模式执行（`allowed-once`）；点「拒绝」→ 不执行、分支按 blocked 收尾；超时（900 秒）/取消 → `cancelled`。模型侧没有 `dispatch_approve` 工具，不能代批；其他会话/重复点击/过期点击不生效 |
@@ -69,10 +72,11 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 - 审批系统 Toast 依赖 `@local/dsh-desktop-kit` 的 `notify` 工具（Windows；默认 `approvalNotify:true` 可关）；非 Windows、未装/禁用 desktop-kit、`notify:false` 或系统专注助手/通知设置下可能无声/不显示，best-effort 不影响审批；每个审批只在 pending 建立时发一次。
 - 审批桥只在分支继承到 `ask` 策略时生效；`never` 时宿主直接拒绝，无审批可桥。卡片由发起会话的模型按桥消息写 `action-card` 产生，模型漏写/用户不点会超时（fail closed）；插件重载会让 pending 审批无法再点。
 - “任务说明/用户明确说不要提权则分支不申请”依赖模型遵从说明，代码不做关键词硬拦截；要硬禁审批就把预设设为 `never`。
-- `maxWorkers` 只数派发分支：分支内部 `team: on` / 自带 `subagent` 子代理不占名额（默认 `team: off` 也不移除宿主的 `subagent` 工具）；你直接点进分支打字唤醒的回合不占名额也不重开批次；向 `running` 分支发 `queue` 消息跨回合不单独计一轮。续派到已结算分支在等位/运行时会占名额。
+- `maxWorkers` 只数派发分支：分支内部 `team: on` / 自带 `subagent` 子代理不占名额（默认 `team: off` 也不移除宿主的 `subagent` 工具）；0.7.0 起通过 `agent/created`/`agent/disposed` 内存统计并显示活跃/累计子代理（重载清零；只是可见性，不是硬上限），`team: off` 的任务包会要求分支不要自开子代理（属指令，不是硬拦截）；你直接点进分支打字唤醒的回合不占名额也不重开批次；向 `running` 分支发 `queue` 消息跨回合不单独计一轮。
 - 沙箱拒绝提示是文本启发式（仅运行中分支、六种可提权工具、参数无 `sandbox_permissions`）；普通输出里恰好含 `permission denied` 等词可能多给一次提示（不改变权限，仍需用户点卡片）；已带提权参数的尝试不会重复提示。
-- 失败分类是关键词启发式（原文 `error` 仍保留）；Token 仅统计最近 60 条消息窗口内的 `assistant/message.usage`（不是计费账单；`steps` 是消息条数）；会话丢失仅认宿主明确 `session/not-found`，瞬态读错不会判删除（连续 ≥6 次且 ≥20 秒才记 `状态读取失败`）；旧版本/已删除会话的历史批次默认隐藏但不会自动从状态文件清理（可切换显示）。
-- 合并是**手工**的：`collect` 给实测 diff 与冲突清单，不自动 merge，也没有 git worktree。
+- 失败分类是关键词启发式（原文 `error` 仍保留）；Token/人工介入只统计最近 `eventWindowMessages` 条消息窗口（默认 60，可配 20–300；`hasMore` 截断会在 status/collect/看板/REPORT 标注并点名；调大窗口降低漏计但不保证全量，不是计费账单）；会话丢失仅认宿主明确 `session/not-found`，瞬态读错不判删除。
+- 合并是**手工**的：`collect` 给实测 diff 与冲突清单，不自动 merge；分支与主对话**共享工作目录，没有 worktree/隔离**，`write_scopes` 只做派发前重叠预检 + 事后冲突清单，不阻止运行时越界（靠权限沙箱/审批兜底）；并行越多人工收尾负担越大（worktree 隔离是后续大版本候选）。
+- **开关不是安全边界**：`/dispatch on|off` 记在 `~/.dsh` 状态文件里，模型可改；它只是行为约定，不能当权限控制。真正的边界是权限预设、宿主沙箱、审批桥、保留路径/写范围预检与目录 containment。
 - 没有审批门（对 `dispatch_spawn` / `dispatch_send` / `dispatch_archive` 等派发侧动作再做执行前人工确认）；没有逐支进度自动推醒（待审批/阻塞/空转不会单独提醒；只有批次结算一条汇总 + 看板轮询）；没有队列手术（改/删已排队消息）；没有反归档。
 - 人工介入/过时结果只看分支**最近 60 条 `user/message` + `assistant/message` 对话消息**窗口（系统注入的 runtime-context/time-context/skill-catalog/action-cards 不算介入；工具调用/结果/步骤/回合等事件不计数，但随窗口一起返回并参与判定）；一次插话要滚出窗口得其后又产生约 30 个来回，正常一次任务不会。
 - 分支共享工作目录，靠 `write_scopes` + 保留路径自律（`package.json`、`cordis.patch.yml`、锁文件、`CHANGELOG.md`、`.gitignore` 不能被分支认领）。
@@ -90,14 +94,14 @@ npm test
 
 ```
 smoke: 10 checks passed
-verify-model: 94 checks passed
+verify-model: 101 checks passed
 verify-host: 85 checks passed
 verify-queue: 51 checks passed
 verify-bridge: 44 checks passed
-verify-resilience: 55 checks passed
+verify-resilience: 65 checks passed
 ```
 
-合计 **339** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
+合计 **356** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
 
 ## 报问题时请附上
 

@@ -38,6 +38,7 @@ const inactiveSessions = new Set()
 const deletedSessions = new Set()
 const coldSessions = new Set()
 const transientSessions = new Map()
+const eventsHasMore = new Set()
 const branchEvents = new Map()
 const presetOf = new Map([['sess-A', 'danger-full-access']])
 
@@ -77,7 +78,7 @@ const ctx = {
     },
     async events({ address }) {
       ensureSession(address.sessionId)
-      return { records: branchEvents.get(address.sessionId) || [], hasMore: false, cursor: 0 }
+      return { records: branchEvents.get(address.sessionId) || [], hasMore: eventsHasMore.has(address.sessionId), cursor: 0 }
     },
     async resolveAgent(sessionId) { ensureSession(sessionId); return { agent: { id: sessionId, session: { id: sessionId } } } },
     async cancel() { return { accepted: true } },
@@ -95,7 +96,7 @@ const ctx = {
   effect(fn) { fn(); return () => {} },
 }
 
-mod.apply(ctx, { maxWorkers: 2, reconcileAfterMs: 20 })
+mod.apply(ctx, { maxWorkers: 2, reconcileAfterMs: 20, eventWindowMessages: 120 })
 const tool = name => tools.get(name)
 const exec = () => ({ agent: owner, signal: new AbortController().signal })
 const statePath = path.join(home, 'storages', 'dsh-dispatch', 'state.json')
@@ -340,6 +341,42 @@ const statusI = await tool('dispatch_status').execute({ dispatch_id: idI }, exec
 ok('status exposes the max-tokens cause', statusI.branches[0].status === 'failed' && statusI.branches[0].error_kind === '输出超限（max-tokens）')
 const collectI = await tool('dispatch_collect').execute({ dispatch_id: idI }, exec())
 ok('collect gap carries the max-tokens cause', collectI.gaps.some(gap => gap.branch === 'b1' && gap.kind === 'failed' && gap.detail.includes('[输出超限（max-tokens）]')))
+
+/* ---------- J. subagent accounting, configurable event window & boundary disclosure ---------- */
+const j = await tool('dispatch_spawn').execute({ tasks: [{ title: 'J1', goal: '做 J1', write_scopes: ['j1.txt'] }] }, exec())
+const idJ = j.dispatch_id
+const sJ = j.branches[0].session_id
+const emitAgent = (event, agent) => {
+  for (const { listener } of listeners.get(event) || []) listener({ agent })
+}
+const subAgent = (id, parent, depth = 1) => ({ id, session: { id, header: { origin: 'subagent', parentSession: parent, delegationDepth: depth } } })
+emitAgent('agent/created', subAgent('sub-1', sJ))
+const statusJ1 = await tool('dispatch_status').execute({ dispatch_id: idJ }, exec())
+ok('subagent created under a branch is counted as active', statusJ1.agents.active === 1 && statusJ1.agents.seen === 1 && statusJ1.branches[0].subagents_active === 1 && statusJ1.branches[0].subagents_seen === 1)
+ok('subagent count is attributed to the owning branch and shown on the board', statusJ1.agents.by_branch[`${idJ}:b1`] && statusJ1.agents.by_branch[`${idJ}:b1`].active === 1 && statusJ1.board.includes('子代理（分支内自开，不占 maxWorkers 名额）：活跃 1，累计 1'))
+ok('status reports the configured event window', statusJ1.window.messages === 120 && statusJ1.window.truncated === false)
+emitAgent('agent/created', subAgent('sub-2', 'sub-1', 2))
+const statusJ2 = await tool('dispatch_status').execute({ dispatch_id: idJ }, exec())
+ok('nested subagents roll up to the same branch', statusJ2.agents.active === 2 && statusJ2.agents.seen === 2 && statusJ2.branches[0].subagents_active === 2)
+const boardResJ = await routes.get('/api/dispatch-board.data').fetch({ url: '/api/dispatch-board.data' })
+const boardJ = await boardResJ.json()
+const boardJB1 = boardJ.dispatches.find(d => d.id === idJ).branches.find(b => b.branch === 'b1')
+ok('board data exposes live subagent counts and window size', boardJ.agents.active === 2 && boardJ.agents.seen === 2 && boardJB1.subagentsActive === 2 && boardJB1.subagentsSeen === 2 && boardJ.windowMessages === 120)
+emitAgent('agent/disposed', { id: 'sub-1' })
+const statusJ3 = await tool('dispatch_status').execute({ dispatch_id: idJ }, exec())
+ok('disposed subagent leaves active count but stays in the cumulative seen count', statusJ3.agents.active === 1 && statusJ3.agents.seen === 2 && statusJ3.branches[0].subagents_active === 1 && statusJ3.branches[0].subagents_seen === 2)
+turnEnd(sJ, 'completed')
+await sleep(60)
+eventsHasMore.add(sJ)
+const statusJ4 = await tool('dispatch_status').execute({ dispatch_id: idJ }, exec())
+ok('truncated event window is flagged in status', statusJ4.window.truncated === true && statusJ4.branches[0].window_truncated === true)
+const collectJ = await tool('dispatch_collect').execute({ dispatch_id: idJ }, exec())
+const reportJ = fs.readFileSync(collectJ.report_path, 'utf8')
+ok('collect carries agents/window and the summary warns about truncation', collectJ.agents.active === 1 && collectJ.agents.seen === 2 && collectJ.window.truncated === true && collectJ.summary.includes('事件窗口（最近 120 条消息）已截断'))
+ok('REPORT.md discloses window truncation, subagents and the four boundaries', reportJ.includes('## 口径与边界') && reportJ.includes('最近 120 条消息窗口') && reportJ.includes('本次窗口已截断：b1') && reportJ.includes('活跃 1，累计 2（不占 maxWorkers 名额）') && reportJ.includes('没有 worktree 隔离') && reportJ.includes('本报告不自动合并') && reportJ.includes('关键词启发式') && reportJ.includes('不是安全边界'))
+emitAgent('agent/disposed', { id: 'sub-2' })
+const statusJ5 = await tool('dispatch_status').execute({ dispatch_id: idJ }, exec())
+ok('after all subagents are disposed the branch still remembers how many ran', statusJ5.agents.active === 0 && statusJ5.agents.seen === 2 && statusJ5.branches[0].subagents_active === 0 && statusJ5.branches[0].subagents_seen === 2)
 
 /* cancelling an already finished branch must not reopen its batch or reset its summary flag */
 const cancelSettled = await tool('dispatch_cancel').execute({ dispatch_id: idA, branch: 'b1' }, exec())

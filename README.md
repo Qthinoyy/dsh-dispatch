@@ -63,8 +63,10 @@
 
 - **失败原因**：分支回合以 `turn/end` 的 error 结束时，把 `code: message` 写进分支 `error`，分类成 `连接/请求超时`、`限流（429）`、`上下文超限`、`鉴权失败`、`上游服务错误`、`模型/运行错误` 或 `会话不存在/已删除`（会话被删或连续两次读不到时，由 pump 收敛为 failed 而不是永远 running）。`dispatch_status`、`dispatch_collect` 的缺口、`REPORT.md`、看板分支行都会带上原因。
 - **会话被删/丢失**：运行中分支的会话被删除（宿主明确报 `session/not-found`）后，连续两次 reconcile 读不到（间隔 ≥ 约 3 秒）就标 `settled/failed`（原因 `会话不存在/已删除`），依赖它的分支随之取消，批次照常结算并回流汇总；在此之前看板会把它标成 `会话已删除`，不计入运行。宿主重启/卸载导致的**冷会话**按记录里的最后 `turn/end` 收敛：本轮已完成 → done；没有本轮 `turn/end` → failed（`会话中断/已卸载`），绝不谎报完成。`state()` 的瞬态失败不算删除（连续 ≥6 次、≥20 秒才记 `状态读取失败`）；等按钮卡片审批的分支即使状态读起来不活跃也不会被 reconcile 结算。已结束/历史的旧记录不再按“运行中”显示，默认从看板隐藏。
-- **Token 用量**：从最近事件窗口里的 `assistant/message.usage` 汇总每支的输入（未缓存 `input`）、缓存读（`cacheRead`）、缓存写（`cacheWrite`，非零时展示）、输出（`output`）与合计 `total = input+cacheRead+cacheWrite+output`；`dispatch_status` 返回逐支与合计、`dispatch_collect` 写进 `REPORT.md` 的「Token 用量」节；看板逐支显示。只反映窗口内（最近 60 条消息）的调用，不等于账单。
+- **Token 用量**：从最近事件窗口里的 `assistant/message.usage` 汇总每支的输入（未缓存 `input`）、缓存读（`cacheRead`）、缓存写（`cacheWrite`，非零时展示）、输出（`output`）与合计 `total = input+cacheRead+cacheWrite+output`；`dispatch_status` 返回逐支与合计、`dispatch_collect` 写进 `REPORT.md` 的「Token 用量」节；看板逐支显示。只反映窗口内（最近 `eventWindowMessages` 条消息，默认 60，可配 20–300）的调用，不等于账单；窗口被截断时 `window.truncated` / `window_truncated` 为 true，`dispatch_collect` 摘要与 `REPORT.md` 会注明可能漏计。
 - **`dispatch_wait`**：等一批全部结算（`settled` 或超时 `timed_out`）；期间不取消/不唤醒分支，返回当前看板和逐支状态，之后再 `dispatch_collect`。已结算/旧记录批次立即返回；`timeout_seconds` 默认 30、范围 0.05–300。等到了就随返回值内联交付，**不再另发一条汇总消息**（避免多出一轮）；超时则不抑制之后的汇总。
+- **子代理账目（0.7.0）**：`maxWorkers` 仍只数派发分支；分支内自开的子代理不占名额。插件通过宿主 `agent/created` / `agent/disposed` 事件（按 `session.header.parentSession` 向上归属到分支）统计**活跃 / 累计**子代理，显示在 `dispatch_status` / `dispatch_collect` 的 `agents`、看板顶部「子代理(活跃/累计)（不占名额）」与分支行、`REPORT.md` 及其「口径与边界」节。计数是**本插件启动以来**的内存值，插件重载后清零；它只让账可见，不能硬限流。`team: off` 时任务包会明确要求分支**不要自开子代理**（属指令，非硬拦截）；需要分支内并行请传 `team: "on"`，任务包会提示建议每支 ≤2 个。
+- **口径与边界（0.7.0）**：`REPORT.md` 末尾固定写「口径与边界」——失败分类是关键词启发式；Token/人工介入只覆盖最近 `eventWindowMessages` 条消息窗口（截断会点名分支）；`maxWorkers` 只数派发分支、子代理另计；分支共享工作目录、无 worktree、不自动合并，`write_scopes` 只做预检与事后冲突清单；开关不是安全边界。
 
 ## 结果契约
 
@@ -91,7 +93,7 @@
 
 **人工介入与过时结果也会被点名**：分支里出现**人工打字的 `user` 消息**（`source.kind === 'user'` 且 `source.rpcId` 不以本插件的 `<批次>:<分支>:` 前缀开头）→ `human-intervention` 缺口；DSH 自动注入的系统提醒（`runtime-context` / `time-context` / `skill-catalog` / `action-cards` 等非 `user` 来源）**不算**介入；`result.json` 早于最近一次人工消息或新回合 → `result-stale` 缺口并按“部分完成”计；状态仍是 `running`/`waiting` 却已有 `result.json` → `still-running` 缺口，不算完成。`dispatch_status` 看板对应当前介入/过时分别标 ✋ / ⚠。
 
-**检测的可见范围**：上面这些判定只看分支**最近 60 条 `user/message` + `assistant/message` 对话消息**及其间的事件——工具调用、工具结果、步骤、回合边界、改动摘要不计数，但会随窗口一起返回、一并参与判定。一次人工插话要滚出该窗口，得以它之后又产生 60 条对话消息（约 30 个来回）；对跑一次任务的分支基本到不了，只有被反复续派（`dispatch_send`）的会话才可能漏报 `human-intervention`（`result-stale` 看的是最近回合/消息，最新回合的插话仍会触发）。
+**检测的可见范围**：上面这些判定只看分支**最近 `eventWindowMessages` 条 `user/message` + `assistant/message` 对话消息**（默认 60，可在 20–300 调大；越大越慢、越占上下文）及其间的事件——工具调用、工具结果、步骤、回合边界、改动摘要不计数，但会随窗口一起返回、一并参与判定。窗口被截断（`hasMore`）时，`dispatch_status`/`dispatch_collect`/看板分支会标 `window_truncated`，`REPORT.md` 会点名哪支可能漏计；调大窗口可降低长会话/反复续派时漏报 `human-intervention` 或 Token 的可能，但无法保证全量。`result-stale` 看的是最近回合/消息，最新回合的插话仍会触发。
 
 ## 审批桥（0.3.0）
 
@@ -112,18 +114,18 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.6.0**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.0**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.6.0
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.0
 ```
 
-GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.6.0>
+GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.7.0>
 
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.6.0.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.0.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。
@@ -144,6 +146,7 @@ dsh plugin --profile desktop add D:/path/to/dsh-dispatch
 config:
   maxBranches: 16
   maxWorkers: 4
+  eventWindowMessages: 60
   reconcileAfterMs: 3000
   approvalBridge: true
   approvalTimeoutSeconds: 900
@@ -166,12 +169,13 @@ config:
 
 - 权限默认继承本会话的预设（`permission: inherit`）：可显式收窄、不可放大（沙箱档与审批策略都比），你自己处于 `custom`/`auto`（没有具名预设）时**拒绝派发**，`permission: 'off'` 在部署默认比你宽时也被拒；回写权限失败/读回不一致会归档该分支、把该支标 `failed` 并记录原因（fail-closed，不会带部署默认权限去跑；不再向整批抛错）。**继承是派发那一刻的快照**：你之后再改自己的权限，不会回溯影响已经派出的分支。分支继承到 `ask` 时，越出继承权限的操作会按上文走审批桥：分支提权重试 → 按钮卡片回到发起对话 → 你点「允许一次 / 拒绝」，授权只对当次工具调用有效，不改分支预设。
 - 没有逐支进度推醒：看板靠 `dispatch_status` 按需拉或侧边栏面板每 4 秒轮询；只有整批全部结算（或续派后的新一轮全部结算）才回流**一条**汇总消息；待审批、阻塞、空转不会单独推醒主对话。要等结果用 `dispatch_wait`（阻塞到全结算或超时），或继续做别的。
-- **诊断与 Token 的边界**：失败原因取自 `turn/end` 的 error（`code: message`）并做关键词分类（输出超限 max-tokens、连接/请求超时、限流 429、上下文超限、鉴权失败、上游服务错误、模型/运行错误、会话不存在/已删除、会话中断/已卸载、状态读取失败）；`max-tokens`、`forked` 或未知结束原因一律算 failed 而非 done。分类是启发式，原始消息保留在 `error`。Token 只统计事件窗口内 `assistant/message` 的 usage（输入 `input` + 缓存读 `cacheRead` + 缓存写 `cacheWrite` + 输出 `output` = `total`；最近 60 条消息窗口，不是计费账单；更早的调用滚出窗口就不在内；`steps` 是窗口内 assistant/message 条数）。已删除会话的 failed 一般删后约 5–10 秒收敛；瞬态读错不会触发它。
+- **诊断与 Token 的边界**：失败原因取自 `turn/end` 的 error（`code: message`）并做关键词分类（输出超限 max-tokens、连接/请求超时、限流 429、上下文超限、鉴权失败、上游服务错误、模型/运行错误、会话不存在/已删除、会话中断/已卸载、状态读取失败）；`max-tokens`、`forked` 或未知结束原因一律算 failed 而非 done。分类是启发式，原始消息保留在 `error`。Token 只统计事件窗口内 `assistant/message` 的 usage（输入 `input` + 缓存读 `cacheRead` + 缓存写 `cacheWrite` + 输出 `output` = `total`；最近 `eventWindowMessages` 条消息窗口、默认 60、可配 20–300，不是计费账单；更早的调用滚出窗口就不在内；`steps` 是窗口内 assistant/message 条数）。窗口被截断会显式标注并点名分支，调大窗口可降低漏计但不能保证全量。已删除会话的 failed 一般删后约 5–10 秒收敛；瞬态读错不会触发它。
 - 历史批次（旧版本记录、已删除会话）始终保留在状态文件里，工作台默认隐藏可切换显示；`dispatch_archive` 仍可归档活分支，状态文件目前不会自动清理旧批次。
-- 没有队列手术与审批门（v1）；审批桥已实现（见上）。`maxWorkers` 只数派发分支：分支里用 `team: on`/`subagent` 再开的子代理、以及你直接点进分支打字唤醒的回合不占名额；对正在 `running` 的分支用 `queue` 续话跨回合也不单独计一轮。
-- 分支与主对话共享工作目录，靠任务包里的可写范围 + 保留路径自律；`cwd` 是整次调用的单个参数且必须在本会话目录内，要给不同目录只能分多次 `dispatch_spawn`。
-- 合并是**手工**的：`dispatch_collect` 给每支的实测 diff（文件、增删行）与冲突清单，主对话据此落地代码；v0 不做自动 merge，也没有 worktree。
-- `team: off` 只是不给分支开 Agent Teams，**并不移除宿主自带的 `subagent` 工具**：分支本来就能开子代理，且这些子代理不占 `maxWorkers` 名额、扇出没有总量上限。要压并发，靠 `maxWorkers` + 别给 `team: on` / 在分支任务里限制它开子代理，而不是这个开关。
+- 没有队列手术与审批门（v1）；审批桥已实现（见上）。`maxWorkers` 只数派发分支：分支里用 `team: on`/`subagent` 再开的子代理、以及你直接点进分支打字唤醒的回合不占名额；对正在 `running` 的分支用 `queue` 续话跨回合也不单独计一轮。**0.7.0 起**实时展示活跃/累计子代理（`dispatch_status`/看板/`REPORT.md`，内存计数、插件重载清零），并把“只统计派发分支、子代理另计”写进看板与报告；但这是**可见性，不是硬上限**——硬并发要压在模型/宿主机层（并限制分支自开子代理）。
+- 分支与主对话共享工作目录，靠任务包里的可写范围 + 保留路径自律；`cwd` 是整次调用的单个参数且必须在本会话目录内，要给不同目录只能分多次 `dispatch_spawn`。`write_scopes` 是**派发前预检 + 事后冲突清单**，不阻止分支运行时写 scope 外文件（靠沙箱/审批兜底）。
+- 合并是**手工**的：`dispatch_collect` 给每支的实测 diff（文件、增删行）与冲突清单，主对话据此落地代码；**不做自动 merge，也没有 worktree/隔离**（worktree 隔离是后续大版本候选，当前 0.x 明确不支持）。并行越多，合并与冲突收尾的人工负担越高——建议把并行度压在互不重叠的模块级任务上，并在 `REPORT.md` 的「口径与边界」里先看清共享写风险。
+- `team: off` 只是不给分支开 Agent Teams，**并不移除宿主自带的 `subagent` 工具**：分支技术上仍能开子代理，且这些子代理不占 `maxWorkers` 名额、扇出没有总量上限。0.7.0 起 `team: off` 的任务包会明确要求分支**不要自开子代理**（指令约束，不是硬拦截），并对其做可见计数；要压并发，靠 `maxWorkers` + 别给 `team: on` + 在分支任务里限制它开子代理，而不是这个开关。
+- **开关不是安全边界**：`/dispatch on|off` 存在 `~/.dsh` 的状态文件里，模型有权限自己改；它只是行为约定（防止没同意就派活），不能当权限控制，也不能阻止一个拿到宽权限的模型自行写入/改状态。真正的边界是会话权限预设、宿主沙箱、审批桥、写范围/保留路径预检与目录 containment（见下）。
 
 ## 安全边界（v0）
 

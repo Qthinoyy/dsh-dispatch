@@ -57,6 +57,14 @@
 - Token：从最近事件窗口的 `assistant/message.usage` 汇总 `input`（未缓存）、`cacheRead`、`cacheWrite`、`output`、`steps`、`total = input+cacheRead+cacheWrite+output`；逐支与合计都保留 `cacheWrite`（状态/汇总/报告）；不累加各步的 `totalTokens`（会重复计上下文），也不是计费账单。
 - `dispatch_wait`：轮询宿主状态（≤400ms 间隔）直到所有分支 `settled`（旧记录无 `state` 视为已结束）或超时；`timeout_seconds` 0.05–300、默认 30；`exec.signal` 中止会报错。只观察，不取消/唤醒分支。
 
+### 口径与边界（0.7.0）
+
+- **事件窗口可配**：`eventWindowMessages` 默认 60（夹取 20–300），作用于 `readRow` 的事件读取与看板 `branchTokens`；读取结果的 `hasMore` 写入每支 `window_truncated` 与顶层 `window.truncated`。窗口越大越不易漏计 Token/人工介入，但更慢、占用更多上下文。`dispatch_collect` 摘要与 `REPORT.md` 会在截断时点名分支，说明更早内容可能漏计。
+- **子代理可见**：`maxWorkers` 只数派发分支。插件订阅 `agent/created`、`agent/disposed`，把 `origin=subagent`（或 `delegationDepth>0`）的 agent 按 `session.header.parentSession` 沿链归属到分支（含嵌套）；内存统计活跃/累计，插件重载清零。`dispatch_status`/`dispatch_wait`/`dispatch_collect` 顶层 `agents` + 每支 `subagents_active`/`subagents_seen`；`dispatch_collect` 的 `REPORT.md` 与看板同样展示；顶部汇总显示「子代理(活跃/累计)（不占名额）」。它只让资源账可见，**不能硬限流**；硬并发请压在模型/宿主机层。`team: off` 的任务包明确要求分支不要自开子代理（指令，不是硬拦截）；`team: on` 允许并提示建议每支 ≤2。
+- **判定口径在报告里明说**：`REPORT.md` 新增「口径与边界」——失败分类是关键词启发式；Token/人工介入/过时只看窗口且截断时点名；`maxWorkers` 不计子代理；共享工作目录、无 worktree、不自动合并、`write_scopes` 只做预检与事后冲突；开关不是安全边界。
+- **合并与收尾仍是手工**：`dispatch_collect` 提供每支实测 diff（`workspaceChanges.summary`）、自报文件并集与写冲突清单；共享工作目录没有隔离/worktree，分支改动直接落在工作区。并行规模大时合并负担在发起方；建议按互不重叠模块拆任务，并在 `REPORT.md` 的冲突/口径节核对后再收尾。
+- **开关不是安全边界**：`/dispatch on|off` 状态在状态文件里，模型可改；真正的边界是会话权限预设、沙箱、审批桥、写范围/保留路径预检与目录 containment。
+
 ## 审批桥（按钮卡片）
 
 - 分支默认继承发起会话的权限预设（只收窄不放大）。当继承到的审批策略是 `ask`、且分支尝试需要更宽权限的操作（如写工作区外文件）时，DSH 只有在工具调用**显式申请提权**（`sandbox_permissions` + `justification`）时才会发起审批请求。
@@ -108,8 +116,9 @@
 - 没有审批门（对 `dispatch_spawn` / `dispatch_send` / `dispatch_archive` 等派发动作本身做执行前人工确认）、队列手术（改/删已排队消息）与反归档。
 - 没有逐支进度推醒：看板靠 `dispatch_status` 按需拉或侧边栏每 4 秒轮询；只有批次全部结算才回流一条汇总消息。
 - 没有自动推醒主对话去处理“某支在等审批/阻塞/空转”——待审批要靠你看主对话里的卡片或工作台。
-- 失败分类是关键词启发式（原始 `error` 保留；`max-tokens`/`forked`/未知结束原因按 failed）；Token 仅统计最近 60 条消息窗口内的 usage，不是账单；宿主明确 `session/not-found` 连续两次 reconcile（约 ≥3 秒）才判 `会话不存在/已删除`，期间看板标 `会话已删除` 且不计入运行；旧版本/已删除历史批次默认隐藏但仍在状态文件里（不会自动清理）。
+- 失败分类是关键词启发式（原始 `error` 保留；`max-tokens`/`forked`/未知结束原因按 failed）；Token 仅统计最近 `eventWindowMessages` 条消息窗口（默认 60、可配 20–300）内的 usage，不是账单；窗口截断会标注并点名，调大窗口可降低漏计但不能保证全量；宿主明确 `session/not-found` 连续两次 reconcile（约 ≥3 秒）才判 `会话不存在/已删除`，期间看板标 `会话已删除` 且不计入运行；旧版本/已删除历史批次默认隐藏但仍在状态文件里（不会自动清理）。
 - `cwd` 是整次调用的单个参数；要给不同目录只能分多次派发。没有 worktree 隔离与自动 merge（`collect` 给实测 diff 与冲突清单，合并手工做）。
-- 人工介入/过时结果的检测只看最近 60 条对话消息窗口，更早的插话可能滚出窗口。
-- 并发的边界：`maxWorkers` 只数派发分支，不含分支内子代理；直接点进分支打字唤醒的回合不占名额，也不重开批次；对正在 `running` 的分支用 `queue` 续话跨回合不单独计一轮。
+- 人工介入/过时结果的检测只看最近 `eventWindowMessages` 条对话消息窗口（默认 60、可配 20–300）；更早的插话可能滚出窗口，窗口截断会显式提示；`result-stale` 仍看最近回合/消息。
+- 并发的边界：`maxWorkers` 只数派发分支，不含分支内子代理；0.7.0 起子代理活跃/累计可见（内存计数、重载清零），`team: off` 的任务包要求分支不自开子代理，但没有硬上限；直接点进分支打字唤醒的回合不占名额，也不重开批次；对正在 `running` 的分支用 `queue` 续话跨回合不单独计一轮。硬并发请压在模型/宿主机层。
+- 开关（`/dispatch on|off`）不是安全边界：状态文件在 `~/.dsh`，模型可改；它只是行为约定，不能当权限控制。
 - 内部验收清单：[docs/INTERNAL-TEST.md](INTERNAL-TEST.md)。
