@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Greedy foreman",
+    "description": "Fan one task out to independent top-level conversations, track each branch, intervene, and collect a gap-named report. Off by default: run /dispatch on per conversation. Adds a concurrency queue, depends_on scheduling, batch summary relay, the Greedy Foreman task board, a button-card approval bridge, escalation guidance, diagnostics and token stats. Sends a Windows toast when an approval is pending.",
+    "detail": "docs/DETAIL.md"
+  }
+}

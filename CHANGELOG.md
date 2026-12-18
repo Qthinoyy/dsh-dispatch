@@ -1,0 +1,179 @@
+# 更新记录
+
+## 0.6.0
+
+- **审批系统 Toast（同「黑心包工头」的提醒通道）**：审批请求进入 pending 时，插件通过宿主 `notify` 工具（`@local/dsh-desktop-kit` 提供的 Windows Toast；黑心包工头卡住提醒的同一路）发系统通知：标题「贪心包工头 · 待审批（分支 b1）」，正文含分支、工具、原因、审批 `ap-…`、批次 id，并提示回到发起对话在卡片点「允许一次 / 拒绝」。
+- 行为与边界：fire-and-forget、best-effort——`notify` 未安装/被禁用/抛错/超时或 `approvalNotify:false` 时静默跳过，绝不影响审批桥的消息投递、等待与 outcome；每个 approval 只在 pending 建立时发一次（看板/状态轮询不重复）；仍走同一条 `approval.request` → 桥 → `action-card` 人点按钮链路，Toast 只作提醒，不能用来批准；专注助手/系统通知设置可能丢弃横幅（与黑心包工头同一限制）。
+- 配置：`approvalNotify: true`（默认开）加入 `DEFAULTS`/`cordis.patch.yml`/README；测试 `verify-bridge` 40→44（系统 Toast 三要素、Toast 抛错不破坏 reject 流程、无 notify 工具时静默跳过、超时前仍只发一次）；合计 smoke 10 / model 94 / host 85 / queue 51 / bridge 44 / resilience 55 = **339**。
+- 文档：README/DETAIL/DESIGN/INTERNAL-TEST 补 0.6.0 系统 Toast、审批桥配置、人工介入来源判定（`source.kind==="user"` 且非本插件 rpcId）说明；版本 0.6.0。
+
+## 0.5.1
+
+- **看板更名**：侧边栏看板显示名改为「**贪心包工头任务看板**」（`client.js` 标题 zh、侧栏 label、英文标题 `Greedy foreman · task board`）；内部 `main` key、`sidebar.panellist` id、路由 `/api/dispatch-board.data`、locale NS、卡片 action 均不变。
+- **4 个独立复核代理（文档/代码/QA/发布）后的修正**：
+  - 人工介入误报（高）：`foldBranch` 只把 `source.kind === 'user'` 且非本插件前缀的 `user/message` 当介入；DSH 的 runtime-context / time-context / skill-catalog / action-cards 等系统注入不再触发 `human-intervention` / `result-stale`。
+  - reconcile 重写（高）：pending 审批不结算；按 `startedAt` 校验轮次（旧样本不结算重开的新回合、不删 pendingSends）；仅宿主明确 `session/not-found` 连续两次（≥grace）判 `会话不存在/已删除`，瞬态 `state()` 失败不算删除（≥6 次且 ≥20 秒才记 `状态读取失败`）；冷/闲置会话只按**本轮之后的 `turn/end`** 收敛（completed→done，error/aborted/blocked 各归其位），无本轮结束记录的冷会话 → failed `会话中断/已卸载`，绝不推断 done。
+  - `outcomeFor`：`max-tokens`/`forked`/未知不再当 done（→ failed；`max-tokens` 分类 `输出超限（max-tokens）`）；readRow 的 durable outcome 覆盖缺失事件窗口，settled done 窗口不可读时归 idle；`foldBranch` 中 live 运行优先于窗口内旧 turn/end error；`buildReport` 的 runtimeBad 扩为 failed/hung/unknown/stalled/aborted/blocked（自评 done 计 partial + runtime-downgrade）。
+  - `dispatch_cancel` 对非 running/queued 分支返回 `accepted:false`，不再把已收集批次重置回 running；`dispatch_wait` 固定首次解析的批次 id（未传参时不跳批）；等到结算时抑制重复汇总。
+  - Token：`cacheWrite` 纳入 status/collect/report 聚合与 REPORT 逐支/合计行（非零显示），分项之和=合计；`steps` 明示为窗口内 assistant/message 条数。
+  - 看板：`probeSessionAlive` 仅 `session/not-found` 判丢失且 15s 缓存，瞬态读错不闪 `lost`；`legacy` 一律徽标“历史/已结束”；默认隐藏 `orphaned ∪ legacy`（底部计数与切换一致）；分支显示结果摘要；缓存写非零显示；后台标签暂停轮询。
+  - `POLICY` 批量口径修正（一次最多 16 支、同时最多 4 支在跑）；分支任务包写明“任务/用户明确说不要提权或不要绕过则不做”。
+- 文档与元数据：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 全面对齐（工具 8 个、默认值 reconcileAfterMs、失败分类、dependency_failed/dependency_cancelled、null/no-result 与 invalid、legacy/隐藏口径、审批等）；`reconcileAfterMs: 3000` 补进 `cordis.patch.yml`/README；locale zh 描述重写（165 字，含新看板名）/en 精简；测试 fixture 去本机用户名与 D:\\agentWork；LICENSE 补换行。
+- 测试：`verify-model` 92→94（live 长回合不被旧 error 误判、aborted+done 计 partial）；`verify-resilience` 38→55（冷会话已完成→done、冷未完成→failed+取消依赖、pending 审批+冷态不结算、瞬态 ETIMEDOUT 不误杀并恢复、max-tokens→failed+依赖取消、active 排序/计数、cancel settled 不重开、cacheWrite 合计与报告、真实包装事件形状、Token 分支缓存）；合计 smoke 10 / model 94 / host 85 / queue 51 / bridge 40 / resilience 55 = **335**。
+- 复核记录：`_reviews/{docs-reviewer,code-reviewer,release-reviewer}.md`、`_reviews/qa/QA-REPORT.md`（工作区，不随包）。
+
+## 0.5.0
+
+- **补短板**：
+  - 新增工具 `dispatch_wait({dispatch_id?, timeout_seconds?})`（默认 30s、最长 300s）：阻塞到该批全部分支结算或超时，返回 settled/timed_out、summary、board、逐支状态；不取消/唤醒分支，之后照常 `dispatch_collect`。工具数 7→8。
+  - **失败诊断**：`turn/end` error 的 `code: message` 写入分支 `error`，`errorKind` 归类 连接/请求超时、限流（429）、上下文超限、鉴权失败、上游服务错误、模型/运行错误、会话不存在/已删除；`dispatch_status` 分支新增 `error`/`error_kind`；`dispatch_collect` 的 failed 缺口带 `[分类] 原因`；REPORT.md 带原因。readRow 对已 settle 的 failed/cancelled/blocked/aborted/interrupted 以 durable outcome 为准，避免事件窗口缺失时误报 idle/unknown。
+  - **Token 用量**：`assistant/message.usage` 汇总（输入未缓存/缓存读/输出/合计/调用次数；不累加累计 totalTokens）；`dispatch_status` 返回逐支与合计 `tokens`；`dispatch_collect` 输出 `tokens`、summary 追加 Token 文案；REPORT.md 新增「## Token 用量」节；看板逐支显示。只统计最近 60 条消息窗口，不是账单。
+  - `maxBranches` 默认 8→16（`maxWorkers` 仍 4）。
+- **修复“删掉的对话还在运行中”**：
+  - 旧版本遗留分支（无 `state`）在看板一律显示 `legacy` 历史记录，不再落到“运行中”；分支状态徽标改为先看 state（lost/queued/running）再看 outcome，未知/legacy 显示历史/已结束。
+  - pump reconcile 不再吞错：running 分支连续两次读不到会话且距首错 ≥max(50ms,reconcileAfterMs) → 标 `settled/failed`（`错误分类=会话不存在/已删除`），取消依赖者并触发结算汇总；成功后清空计数；`dispatch_status` 读取时异步触发 pump 以推动收敛。
+  - 看板 `boardData` 改 async：逐支探测会话是否存在；已消失的 running/queued → `lost`（不计运行）；旧记录 → `legacy`；全部分支会话消失的批次 → `orphaned`/`legacy-orphaned`，**默认隐藏**；返回 `counts`/`totals`（仅存活分支计入运行/排队）/`maxBranches`。
+  - **面板优化**：进行中批次排最前、其余倒序，最多默认 8 个可展开；底部「显示已删除/历史批次 (N)」切换；分支行展示失败原因与分类、Token、待审批、会话已删除/旧版本标记；顶部只统计存活运行/排队、进行中批次、待审批数；后台标签暂停轮询。
+- `dispatch_wait` 等到结算时把结果内联返回并抑制重复的汇总消息（`summarySent` 置位、`waitWatchers` 让 `notifySettled` 跳过）；超时不抑制，之后照常回流。
+- 测试新增 `scripts/verify-resilience.mjs` 38 项（失败原因/分类、Token 状态/汇总/报告、失效会话两次 reconcile 收敛并取消依赖、看板 legacy/lost/orphaned 归一化与排序、wait 立即返回/阻塞到结算/超时、默认 maxBranches=16、工具数 8）；合计 smoke 10 / model 92 / host 85 / queue 51 / bridge 40 / resilience 38 = **316**。
+
+## 0.4.2
+
+- **文档与验收清单校正（无运行时代码变更）**：
+  - 重建被历次更新脚本重复拼接的 `CHANGELOG.md`（1732 行 → 132 行，一版一节，内容去重）。
+  - `README.md`：修正审批桥触发条件重复字（`ask ask`）、安装命令 tgz 版本、配置示例补 `approvalBridge` / `approvalTimeoutSeconds`；更新「已知限制」（移除过时的“没有看板/自动推醒”，写明并发只数派发分支、看板轮询、批次汇总只有一条、`team/off` 与子代理不占名额等）；工作台补「待审批」字段；链接内部验收清单。
+  - `docs/DETAIL.md` 重写对齐 v0.4：七个工具、队列与续派重开、侧边栏工作台（含待审批）、审批桥完整流程与超时/失效、结果契约、限制与安全边界。
+  - `docs/DESIGN.md` 补齐此前缺失的「续派重开批次」「审批桥」「沙箱拒绝提示」设计节；状态机表补 `queued`/`cancelled`；汇总条目补排队/取消缺口与临时报告；移除/改写多处 v0 过时表述（看板/推醒/审批尚未实现等）；已知风险补并发边界、审批桥生效面与文本启发式提示。
+  - 新增 `docs/INTERNAL-TEST.md` 并同步到 `dist/贪心的包工头-内部测试说明.md`（v0.4.2）：版本/安装/冒烟/重点验证项（含续派重开批次、审批桥按钮卡片、审批超时失效、工作台待审批）与已知限制、测试计数。
+  - `locale/zh.json`、`locale/en.json` 描述精简去重（zh 234→166 字符），与当前功能一致。
+- 代码测试未改：smoke 10 / model 92 / host 85 / queue 51 / bridge 40 = 278 项全部通过；`plugin_audit` 46/47（仅剩 npm 未发布建议）。
+
+## 0.4.1
+
+- **权限不足时自动引导审批，不再需要用户口述参数**：
+  - 新增 `POLICY_APPROVAL`（dispatch 开启且审批桥启用时注入发起会话）：收到 `[贪心的包工头 · 审批请求]` 就按模板写 `action-card`；不得替用户点卡；不要在用户未要求时禁止分支申请提权。
+  - 分支任务包规则加强：被沙箱拒绝且确属完成目标所必需时，**无需等用户额外指示**，直接用同一工具带 `sandbox_permissions` + `justification` 重试一次；收到 `APPROVAL_REJECTED/CANCELLED/UNAVAILABLE` 或超时则不得绕过，按 `blocked` 收尾。
+  - 新增 `tools/post-execute` 沙箱拒绝提示（`global + prepend`）：对运行中分支的 `ops_bash` / `bash` / `pwsh` / `write` / `edit` / `apply_patch` 失败结果做拒绝文本匹配（`is denied` / `access is denied` / `permission denied` / `EACCES` / `EPERM` / `read-only file system` / `operation not permitted` / `[sandbox:`）；命中且参数里尚无 `sandbox_permissions` 时返回 `block` 反馈：原拒绝文本 +【权限不足时的下一步】（带哪两个参数重试 / 不需要就 blocked）。已带提权参数的尝试、非分支、只读工具、普通失败、已有 block 决定均原样放行。
+- 测试：`verify-bridge` 30→40 项（提示监听注册、分支 shell/fs 拒绝被改写为带参数提示的反馈、原拒绝文本保留、已提权不重复提示、普通结果/非分支/只读工具放行、内层 block 保留、policy 文案）；`verify-model` 91→92 项（无需等用户额外指示 + APPROVAL_REJECTED 文案）。合计 smoke 10 / model 92 / host 85 / queue 51 / bridge 40。
+
+## 0.4.0
+
+- **续派重开批次**：`dispatch_send` 到已结算分支不再“绕过队列与汇总”。分支重新进入并发队列并占用 `maxWorkers` 名额（满则 `queued` 等位；返回值新增 `queued` 布尔）；等位期间的多次发送按序存入 `pendingSends`，复用原会话（不新建）按序投递。
+- 批次状态回到 `running`、`summarySent` 复位；新一轮全体结算后再发**一条**新汇总，计数按最新 `result.json` 重算。
+- `dispatch_cancel` 可取消还在等位的续派（清空 `pendingSends`，`cancelled_by_user`，并传递取消依赖者）；`dispatch_collect` 新一轮未结算时不再把批次误标 `collected`（写临时 REPORT 但保持 `running`，确保汇总还能发出）。
+- `depends_on` 在续派启动时重新校验（依赖须为 `settled done`）；`readRow`/看板对续派等位显示 `queued`。
+- 测试 `verify-queue` 扩到 51 项（+23：空位立即重开、重开不新建会话、重置 summary、第二轮新汇总、满员排队 `queued:true`、等位多次发送按序、中途 collect 保持 running、续派占用名额使新批等待、取消等位续派不投递）；`verify-host` 同步“未结算批次 collect 后保持 running”。合计 smoke 10 / model 91 / host 85 / queue 51 / bridge 30。
+
+## 0.3.2
+
+- 修复审批桥优先级/作用域：`approval/request` 监听改为 `{ global: true, prepend: true }`——原注册可能被原生 Web 审批转发先认领（弹窗只会出现在分支对话里），或收不到来自审批服务上下文的请求；现在分支的提权请求先交给桥，非分支请求仍 `next()` 走原生面板。
+- 分支任务包（`buildTaskPayload`）新增协作规则：真实被沙箱拒绝且确属必需时，可由带 `sandbox_permissions`/`justification` 的工具申请一次提权（审批以按钮卡片回到发起对话），明确禁止用别的 shell/路径绕过；被拒/超时/无通道按 `blocked` 收尾。
+- 说明：DSH 不会因普通命令被沙箱拒绝而自动询问；`ops_bash` / 写文件类工具只有在调用参数里显式申请提权时才调用 `approval.request`。
+- 测试：`verify-bridge` 30 项（新增监听器 `prepend+global` 断言）、`verify-model` 91 项（新增提权提示断言）；合计 smoke 10 / model 91 / host 85 / queue 28 / bridge 30。
+
+## 0.3.1
+
+- 审批桥改为**按钮卡片**：去掉 `dispatch_approve` 工具（模型不能再代答）。`approval/request` 被桥接后，发起会话的模型按桥消息在回复末尾写 `action-card` 围栏（`action: "dispatch-approval"`，`details.approvalId`）；宿主 `actionCards` 投影渲染卡片，`client.js` 通过 `actionCards.register` 注册 body 显示「允许一次 / 拒绝」按钮；**只有用户点击**走 `actionCards.act` 才进入插件注册的 `dispatch-approval` kind，记录卡片决策（`allowed-once`/`rejected`）并放行/拒绝分支等待中的那一次调用。
+- 边界：非发起会话点击被拒（`not-owner`）；已决策后再点不会翻转；超时/取消后再点显示 `timeout`/`cancelled`；模型不写卡片则超时按 `cancelled`（fail closed）。
+- 测试 `verify-bridge.mjs` 重写为 29 项（卡片类型、details 校验、stranger/重复/过期/未知 id、abort/timeout、无审批工具）。
+
+## 0.3.0
+
+- **审批桥**：监听宿主审批瀑布 `approval/request`。当**已派发分支**（会话 id 命中批次记录）的继承权限不够、其继承的 `ask` 策略触发审批时，插件把请求转给**发起该批次的会话**（一条含 `approval_id` 的消息），并新增工具 `dispatch_approve({ approval_id, decision: "allow" | "reject" })`：
+  - `allow` → 分支等待中的工具调用得到 `allowed-once`（仅这一次）；`reject` → `rejected`；
+  - 超时（`approvalTimeoutSeconds`，默认 900 秒）、分支请求被 abort、或 owner 取消 → `cancelled`（fail closed）；
+  - 只有发起会话能应答；非本插件分支的审批请求 `next()` 交还原生应答者；
+  - 未启用 `approvalBridge: true` 或继承到 `never` 策略时不会触发（`never` 由宿主在应答者之前直接拒绝）。
+- 权限继承规则保持不变（默认 `inherit`、只收窄不放大、`custom/auto` 拒派、回写失败归档分支）。
+- 看板数据新增待审批 `approval` 字段，面板在分支行显示「审批：工具（id）」。
+- 测试新增 `scripts/verify-bridge.mjs` 20 项。
+
+## 0.2.0
+
+- **并发队列**：新增 `maxWorkers`（默认 4，全机同时 running 上限）；`maxBranches` 默认提到 8；超出并发的分支 `queued` 排队，回合结束后自动补位；排队期间不建会话，开工时才建会话并投递。
+- **批量依赖 `depends_on`**：任务可填同批更早任务下标；前置 done 才开工，前置失败/中止/取消时传递取消依赖者（`cancelReason: dependency_failed`）。
+- **批次一条汇总回流**：整批全部终态后向发起会话投递一条消息（requestId `<批次>:summary`），汇报计数并提示 `dispatch_collect`；`summarySent` 防重复。
+- 排队中的分支拒绝 `dispatch_send`；`dispatch_cancel` 可直接取消排队分支（`cancelled_by_user`）；看板新增 `◻ 排队` / `⊘ 取消` 状态与 `queued`/`cancelled` 缺口。
+- **侧边栏工作台（Client 半）**：`client.js` 在 `sidebar.panellist` 加「包工头」图标 + `main` 槽 key `dispatch-board` 面板；Host 注册只读路由 `GET /api/dispatch-board.data`；面板 4 秒轮询展示批次/分支状态/依赖/结果/权限/Team。
+- 测试新增 `scripts/verify-queue.mjs` 28 项（队列顺序、依赖解锁、失败取消依赖、排队取消、汇总只发一条、路由数据）；`npm test` 合计 smoke 10 / model 90 / host 85 / queue 28。
+
+## 0.1.8
+
+- 说明与文档对齐到 0.1.7 的实现：
+  - README / DETAIL / DESIGN 写清「人工介入（`human-intervention`）、结果过时（`result-stale`）、运行中旧结果（`still-running`）」三种检测与看板 ✋ / ⚠ 标记；
+  - 写清检测窗口：最近 60 条 `user/message` + `assistant/message` 对话消息（工具/步骤/回合事件不计数，但随窗口返回并参与判定）；`turnWindow` 与 `maxMessages` 同为 60 时等价于取最近 60 条对话消息；
+  - DESIGN 修正权限章节（`custom`/`auto` 拒绝派发、回写失败 fail-closed、`permission:off` 不得比调用者宽、继承是派发时快照）、开关三入口（`/dispatch` 需带参数、裸发用 `/dispatch-status`、`dispatch_mode` 工具兜底）、`waiting` 判据、已知风险里「最近 40 条」改为 60 条对话消息窗口；
+  - README 配置示例补 `reservedPaths` 与 `locale`；locale 描述补「人工介入/过时结果会被点名」；内部测试说明更新到 0.1.8。
+- 分支任务包补一条协作规则：有人在本分支对话里插话或改目标时，收尾前必须按契约重写 `result.json`（目标变了写 `target:"changed"`），别沿用旧文件；dispatcher 约定（policy）同步提示 `result-stale` 处理方式。
+
+## 0.1.7
+
+- 新增人工介入与结果过时检测（之前汇总看不出来）：
+  - `human-intervention`：分支收到非本插件派发的 `user/message`（按 `source.rpcId` 前缀 `<dispatchId>:<branch>:` 判断），看板标 ✋；
+  - `result-stale`：`result.json` 的 mtime 早于最近一次人工消息或 `turn/start`，该支按"部分完成"计，看板标 ⚠；
+  - `still-running`：状态仍是 `running`/`waiting` 却已有 `result.json`，现有结果不算完成。
+- `dispatch_status` 的分支行新增 `intervened` / `stale` 字段，看板与报告同步标注。
+- 报告里对有人工介入/过时的支多两行说明；`dispatch_collect` 与 `dispatch_status` 的工具描述更新。
+- 测试新增 10 + 7 项（model 90 / host 85 / smoke 10）。
+
+## 0.1.6
+
+- 打包给内部测试：`files` 补进 `test/` 与 `scripts/`，安装后可直接 `npm test` 复跑 168 项断言。
+- README 补 tgz 安装步骤与版本说明。
+
+## 0.1.5
+
+四路复审（API / 逻辑 / 安全 / 文档）后的整批修复：
+
+- `waiting` 改为真正的状态机：按 `callId` 跟踪 `wait_agent`，收到对应 `tool/result`、新回合或用户插话即退出；超过 hung 阈值仍判 `hung`（此前只进不出，会长期掩盖真挂住）。
+- 实测 diff 跨轮累加（同一文件多轮的 `+added/-deleted` 相加，此前后者覆盖前者）；事件窗口改为 `maxMessages: 60` + `turnWindow{minTurns:2}`，减少早期轮次被截断。
+- 冲突判定用「实测 ∪ 自报」，并按文件收集全部相关分支（此前只与第一个拥有者比，三支同改会漏一对，且一支有实测就丢掉自报）。
+- 权限 fail-closed：`inherit` 但发起者为 `custom`/`auto` 时拒绝派发；显式预设同时比较沙箱档与审批（`never < ask`）；`permission:'off'` 在部署默认更宽时拒绝；分支回写权限失败（`failed`/`mismatch`/`unavailable`）直接归档该分支并抛错，不再让它带着部署默认权限跑。
+- 路径信任收紧：批次 id 必须匹配 `d-[0-9a-z]{6,32}`；`cwd` 用 realpath 判包含；`write_scopes` 先归一化再查绝对路径/`..`，`.//package.json` 这类绕过被堵；写 `task.md`/`REPORT.md` 前校验真实路径仍在批次目录内。
+- `inside()` 不再把 `..cache` 这类合法子目录误判为越界。
+- `dispatch_archive` 只剪除 `failed` 的空批次，`pending` 一律拒绝（避免删掉正在创建的批次）；删除目录前校验仍在 `cwd` 内。
+- 提交失败时归档**所有已创建**的会话（含刚 create 还未入账的），不再留空壳。
+- 结果文件解析失败与文件缺失分开：解析失败记 `invalid-result`（“存在但无法解析”），不再提示用户去补一个其实已存在的文件。
+- 权限继承失败不再被标成 `off`；`collect` 未写报告时保留原状态（不再谎称 `collected`），并返回 `reason`（`write_report:false` / `batch-missing` / `spawn-failed`）。
+- 「遗留」输出改为 `N 条（M 支）`；`open` 做类型归一（非数组/空串丢弃）；报告对 `cwd` 做 Markdown 转义；实测字数会跳过 `result.json` 找第一个可读产出文件。
+- 文档与实现对齐：状态白名单大小写不敏感、`target` 缺省 `unchanged`、关闭时仅 5 个工具被拒、`/dispatch` 裸发不提交、`custom` 拒绝派发、锁文件只含 pnpm/npm、空批次会被剪除。
+
+## 0.1.4
+
+- 修 **实测 diff 从未生效**：`workspace/changes` 事件只带 `{turn}`，文件增删在宿主侧，必须用 `workspaceChanges.summary(sessionId, seq)` 取。之前读 `event.data.files`（永远 undefined），所以冲突判定一直退回自报。
+- 宿主拿不到实测时（会话已释放 / 宿主重启过 / 该轮无变更），「改动文件」一行会明确标注“以下为分支自报”，不再冒充实测。
+
+## 0.1.3
+
+- 新增 `waiting` 状态：分支正在 `wait_agent`（等自己的子代理）时不再被误判成 `stalled`，不再触发"空转催收尾"的假阳性。
+- 报告新增「遗留事项」：把各支 `result.json` 里 `open` 的条目单列出来，并在汇总里给出 `遗留 N`——以前这些条目只在分支章节里，汇总层看不出来。
+- 文档补两条边界：权限继承是**派发时快照**（之后改自己的权限不会回溯影响已派出的分支）；`node --test test/` 在 Node 24 下要用 `node --test test/*.test.mjs`。
+
+## 0.1.2
+
+- 改显示名：「贪心的包工头」（Greedy foreman）；技术包名仍为 `@ouyangqiusheng/dsh-dispatch`。
+- 汇总接真实 diff：`dispatch_collect` 读宿主的 `workspace/changes` 事件，按文件给出实测增删行；冲突判定优先用实测文件，没有实测才退回 `result.json.files` 的自报。
+- 保留路径：`package.json`、`cordis.patch.yml`、锁文件、`CHANGELOG.md`、`.gitignore` 归主对话独占，分支写作用域命中即拒绝派发；`.` 这种整棵树的作用域也拒绝。
+- 文档与实现对齐：工具数（7 个）、开关的两种入口（`/dispatch on` 与 `dispatch_mode`）、`/dispatch-status`、权限继承、手工合并的边界。
+
+## 0.1.1
+
+- 权限默认继承发起会话（`permission: inherit`）：修复“本会话是完全权限、分支却掉回部署默认”的问题。写入后读回校验，结果以 `permission: applied|mismatch|unavailable|failed|off` 出现在返回值与批次记录里。
+- 只允许收窄、不允许放大：显式指定比发起者更宽的预设会被拒绝。
+- 分支可选用 Agent Teams（`team: off|inherit|on`，默认 off），用于分支内部拆子代理，与“分支不能再派发主对话”互不冲突。
+- `dispatch_collect` 额外读取结果文件给出字数实测值（非自评）；`dispatch_archive` 对“从未建成分支的空批次”直接剪除；批次状态在 collect 后标为 `collected`。
+
+## 0.1.0
+
+首个可安装版本（v0）。只做“能闭环”的那一条：分发 → 看进度 → 干预 → 汇总。
+
+- 会话级开关 `/dispatch on|off|status`，默认关；关着时工具仍在列表但调用被拒，且不注入约定。
+- 六个工具：`dispatch_spawn` / `dispatch_status` / `dispatch_send` / `dispatch_cancel` / `dispatch_collect` / `dispatch_archive`。
+- 每支收到自包含任务包（目标、完成判据、可写范围、结果契约），上游文本用定界符框为任务数据。
+- 结果契约 `result.json` 严格校验：白名单枚举 + 非空 summary，不合格记 `invalid-result` 缺口。
+- 进度折叠：轮次、步骤、最近工具、改动文件（累计去重）、空转时长；读不到状态时记 `unknown` 而不是假装 idle。
+- 汇总产出 `REPORT.md`：缺口（缺失、改向、中止、阻塞、部分、空转、报错、等审批、结果错支、读失败）与写冲突显式列出。
+- 归属校验（只有发起会话能操作自己的批次）、目录 containment、派发深度 1、可写范围重叠预检。
+- 状态文件损坏隔离（`.corrupt-*`）、1 MiB 上限、mtime 校验避免跨进程覆盖。
+
+已知未做：审批门、权限 cap、审批桥、队列手术、自动推醒、常驻看板、客户端开关。

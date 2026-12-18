@@ -1,0 +1,115 @@
+# 贪心的包工头 · 详细说明
+
+把一个任务分发给多个**独立的主对话**并行执行——不是子智能体。每一支在侧栏里就是一个普通对话，你能随时点进去打字、批准、接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
+
+## 它解决什么
+
+一个对话一次只能推进一件事；而有些活天然是几块互不依赖的工作。子智能体方案能并行，但你看不见、也接管不了中间过程。这个插件让你派出去的每一支都是**真的对话**：有标题、在侧栏、能被你打断。
+
+## 怎么用
+
+```
+/dispatch on        开启本会话的多对话分发（每个新对话都要先开一次）
+/dispatch status    看开关与本会话的批次
+/dispatch-status    同上，但裸发即可（不带参数、不进入等待参数状态）
+/dispatch off       关闭（已派出的对话继续运行）
+```
+
+开关记在会话 id 上，新对话默认是关的：工具与命令都在，但派发/投递/汇总会被拒绝，直到你在那个对话里发一次 `/dispatch on`（或让模型调 `dispatch_mode`）。
+
+工具始终在列表里，开启后可用（共八个）：
+
+| 工具 | 作用 |
+|---|---|
+| `dispatch_spawn` | 一次建齐 N 支（默认上限 16，`depends_on` 可声明依赖）：各自的目标、完成判据、可写范围、结果文件路径；超出 `maxWorkers` 的排队 |
+| `dispatch_mode` | 开/关本会话的分发模式；开关关着也能调，是斜杠命令不可用时的兜底 |
+| `dispatch_status` | 进度看板：状态、轮次、最近工具、改动文件数、空转时长、失败原因与分类、Token 用量；介入标 ✋、过时标 ⚠；续派等位显示 `queued`；读取时顺带触发失效会话收敛 |
+| `dispatch_wait` | 阻塞等待某批全部分支结算（默认 30 秒、最长 300 秒）；返回 `settled`/`timed_out`、当前看板与逐支状态，已结算批次立即返回；不取消分支；等到结算时结果随 `dispatch_wait` 返回，不再另发一条汇总消息（超时则后续照常回流） |
+| `dispatch_send` | 往某一支投话：`queue` 等当前轮结束，`steer` 立刻纠偏；发给**已结算**分支会**重开批次**（重占并发、重置汇总） |
+| `dispatch_cancel` | 停某一支当前轮（排队消息保留）；也能取消排队未开工或因续派等位的分支（`cancelled_by_user`） |
+| `dispatch_collect` | 汇总：读结果文件 + 运行时状态 + 失败原因/分类 + Token 合计，产出 `REPORT.md` 与缺口/写冲突/遗留清单；输出含 `tokens` |
+| `dispatch_archive` | 把整批分支从侧栏归档（不停止它们，无反归档） |
+
+### 并发队列与批次回流
+
+- `maxWorkers`（默认 4）限制同一时刻全机器处于 running 的分支数，其余 `queued` 按批次 FIFO 排队；分支回合结束自动补位；排队中的新分支还不创建会话（开工时才建会话 + 写 `task.md` + 继承权限 + 投递）。
+- `depends_on` 填同批更早任务的下标（0 起）；被依赖分支回合正常结束才开工；它失败/中止/阻塞/会话丢失时，依赖者一并取消（`cancelReason: dependency_failed`）；上游在等位阶段被 `dispatch_cancel` 取消时，依赖者标 `dependency_cancelled`。
+- 整个批次全部终态后，插件往发起会话投递**一条**汇总消息（含计数并提示 `dispatch_collect`），`summarySent` 防重复。
+- 排队中的新分支不能 `dispatch_send`；`dispatch_cancel` 可取消它。
+- **续派 = 重开批次（0.4.0）**：`dispatch_send` 到已结算分支会把它置为 `queued` 并暂存到 `pendingSends`；pump 按并发空位（`maxWorkers`）复用原会话按序投递（等位时返回 `queued: true`）；批次回到 `running`、`summarySent` 复位；新一轮全部结算后再次回流一条汇总。`dispatch_collect` 在新一轮未结算时写临时报告但不把批次标成 `collected`。
+
+### 贪心包工头任务看板（侧边栏）
+
+左侧栏「贪心包工头任务看板」图标打开 **贪心包工头任务看板**（每 4 秒读 `GET api/dispatch-board.data`，后台标签页暂停轮询）：
+
+- 顶部：并发上限、单批上限、运行/排队（只数仍存活的会话）、进行中批次、待审批数量。
+- 进行中批次排最前，其余按创建时间倒序，默认最多 8 个可展开；**默认隐藏** `orphaned`（全部分支会话已消失）与 `legacy`（旧版本遗留）批次，底部切换显示（显示数量）。
+- 批次状态：进行中 / 已收集 / 已结束 / 失败 / 会话已删除 / 历史记录（·已删除）。
+- 分支徽标：运行中 / 排队 / 完成 / 失败 / 阻塞 / 中止 / 已取消 / 历史/已结束 / 会话已删除；旧版本无状态记录一律显示“历史/已结束”（`legacy`），不再按“运行中”显示。
+- 分支行：结果判定与摘要、依赖、权限/Team、待审批（工具 + `ap-…`）、失败原因（带分类）、Token（入/缓存/出，缓存写非零时显示）、会话尾号、`会话已删除/旧版本记录` 标记。
+- 只读，不替代 `dispatch_collect`。
+
+### 失败诊断、Token 与等待（0.5.0）
+
+- 失败原因：`turn/end` 的 error 记为 `error`（`code: message`），按关键词分类为连接/请求超时、限流（429）、上下文超限、鉴权失败、上游服务错误、模型/运行错误；会话被删或连续两次读不到时由 pump 收敛为 failed 并标 `会话不存在/已删除`。
+- 失效会话收敛（0.5.1 加固）：pump 对 running 分支读 `sessionController.state`；**只有** `session/not-found` 连续两次、且距首次超过约 3 秒 → `settled/failed`（`会话不存在/已删除`，取消依赖者、触发批次结算/汇总）。其它瞬时异常不算删除（≥6 次且 ≥20 秒才记 `状态读取失败`）。`running`/待输入/有排队或存在 pending 审批（按钮卡未点）的分支不结算。非运行状态只有读到**本轮 `startedAt` 之后的 `turn/end`** 才按其原因收敛（completed→done、error/输出超限/forked/未知→failed、aborted/blocked 原样）；冷会话没有本轮 `turn/end` → `failed/会话中断/已卸载`；仍连接的 idle Agent 仅等待下一 tick，绝不推断 done。
+- 看板对 `running`/`queued` 且会话已不存在的分支显示 `lost`（会话已删除），不计入运行；`legacy` 与 `orphaned` 批次默认隐藏，普通已结束/已收集批次照常显示。
+- Token：从最近事件窗口的 `assistant/message.usage` 汇总 `input`（未缓存）、`cacheRead`、`cacheWrite`、`output`、`steps`、`total = input+cacheRead+cacheWrite+output`；逐支与合计都保留 `cacheWrite`（状态/汇总/报告）；不累加各步的 `totalTokens`（会重复计上下文），也不是计费账单。
+- `dispatch_wait`：轮询宿主状态（≤400ms 间隔）直到所有分支 `settled`（旧记录无 `state` 视为已结束）或超时；`timeout_seconds` 0.05–300、默认 30；`exec.signal` 中止会报错。只观察，不取消/唤醒分支。
+
+## 审批桥（按钮卡片）
+
+- 分支默认继承发起会话的权限预设（只收窄不放大）。当继承到的审批策略是 `ask`、且分支尝试需要更宽权限的操作（如写工作区外文件）时，DSH 只有在工具调用**显式申请提权**（`sandbox_permissions` + `justification`）时才会发起审批请求。
+- **无需用户口述参数（0.4.1）**：dispatch 开启后注入的 `policy` 会让发起会话模型配合摆卡片、不禁止分支申请提权；分支任务包写明“被沙箱拒绝且确属完成目标所必需时，无需等用户额外指示，直接用同一工具带提权重试一次”；宿主 `tools/post-execute` 会把分支六种可提权工具（`ops_bash` / `bash` / `pwsh` / `write` / `edit` / `apply_patch`）的沙箱拒绝结果改写成带【权限不足时的下一步】的错误反馈（保留原拒绝文本）。你只需普通说法，例如“在 Downloads 建个空文件”。
+- 桥用 `{ global: true, prepend: true }` 监听 `approval/request`，排在原生 Web 审批应答者之前，只接管命中的已派发分支；其它会话的审批仍走宿主原生面板。
+- 流程：记录 pending 审批（`state.json` 的 `approvals`）→ 向发起会话发一条含 `approval_id` 的桥消息 → 发起会话模型在回复末尾写 `action-card` 块（`action: "dispatch-approval"`、`details.approvalId`）→ 对话里出现带「允许一次 / 拒绝」按钮的卡片（`client.js` 注册的卡片 body）→ 用户点击走 `actionCards.act`（Remote）→ 插件 kind 校验只有发起会话能点、审批仍 pending → 分支等待中的那次工具调用得到 `allowed-once`（仅这一次）或 `rejected`。
+- 模型没有可调用的审批工具，不能代用户点；不写卡片/用户不点/超时（`approvalTimeoutSeconds` 默认 900 秒）/请求 abort/插件重载 → `cancelled` 或失效（fail closed）。重复点击不翻转结果；过期后点击显示超时/失效。
+- 被拒或超时后分支不得绕过，按 `blocked` 收尾。用户明确说“不要提权/不要绕过”，或继承预设的审批策略是 `never` 时，不走审批。
+- **系统 Toast（0.6.0）**：审批进入 pending 时，通过宿主 `notify` 工具（`@local/dsh-desktop-kit`，与「黑心包工头」卡住提醒同一路）发 Windows Toast：标题 `贪心包工头 · 待审批（分支 b1）`，正文含工具、原因、审批 id、批次并提示回到发起对话点按钮卡。best-effort：`notify` 缺失/关闭/抛错不影响审批；默认开，`approvalNotify: false` 关闭；每个审批只发一次（不随轮询重复）；专注助手/通知关闭可能被系统丢弃，无法确认用户看到。
+- 配置：`approvalBridge: true`（默认开）、`approvalTimeoutSeconds: 900`、`approvalNotify: true`（默认开）。
+
+## 结果契约
+
+每支结束前必须写 `<批次目录>/<分支>/result.json`：
+
+```json
+{
+  "branch": "b2",
+  "status": "done | partial | blocked",
+  "target": "unchanged | changed | aborted",
+  "summary": "一到三句话",
+  "files": ["改过的文件"],
+  "open": ["没解决的问题"]
+}
+```
+
+- `target` 是汇总的降级开关：用户在分支里改了目标，它自己写 `changed`，汇总就把这一支记成“改向、原目标不计入完成”。
+- `status` 必须在白名单内（大小写不敏感，会被归一），`done` / `partial` 还必须有非空 `summary`；`target` 缺省按 `unchanged`。不合格的记为 `invalid-result` 缺口，**不算完成**。
+- **人工介入与过时结果**：分支里收到**人工打字的 `user` 消息**（`source.kind === 'user'` 且 `source.rpcId` 不以本插件 `<批次>:<分支>:` 开头）会记 `human-intervention`；DSH 自动注入的 `runtime-context` / `time-context` / `skill-catalog` / `action-cards` 等系统提醒不算；`result.json` 早于最近一次人工消息或新回合会记 `result-stale` 并按“部分完成”计；状态仍是 `running`/`waiting` 却已有 `result.json` 会记 `still-running`。看板对应标 ✋ / ⚠。
+- 检测窗口是分支最近 60 条 `user/message` + `assistant/message` 对话消息（工具/步骤/回合等事件不计数，但随窗口一起返回并参与判定）；插话要滚出这个窗口才会漏报，正常一次任务基本不会。
+- 排队/等位取消的分支分别记 `queued` / `cancelled` 缺口，不计完成。
+
+## 安全边界
+
+- **批次有归属**：只有发起它的会话能 status / send / cancel / collect / archive。
+- **目录必须在本会话目录内**：`cwd` 落在会话目录之外一律拒绝（沙箱边界跟着 cwd 走）。
+- **分支不能再派发**：深度固定为 1（即使分支自己的开关被打开也不能再 `dispatch_spawn`）。
+- 分支内部可以用 Agent Teams（派发时传 `team: off | inherit | on`）：那是分支自己的子代理，层级是“你 → 分支 → 分支的子代理”，不算再派发主对话；它的子代理你看不见，也不进汇总，汇总只读该分支的 `result.json`；它们也不占 `maxWorkers` 名额。
+- 权限默认**继承发起会话**（`permission: inherit`）：批次里的每支拿到与你相同的权限预设，不会掉回部署默认；只允许收窄，指定比自己更宽或更松审批的预设会被拒绝。你自己处于 `custom` / `auto`（没有具名预设）时会**拒绝派发**，直到你切到具名预设或显式传 `permission: 'off'`（`off` 在部署默认比你宽时同样被拒）。
+- **共享单点归主对话**：`package.json`、`cordis.patch.yml`、锁文件、`CHANGELOG.md`、`.gitignore` 是保留路径，分支的可写范围命中即拒绝派发。
+- **可写范围重叠在派发前拒绝**。
+- **路径不由状态文件决定**：批次根目录每次重算，分支名只接受 `b数字`。
+- 开关是“别在我没同意时派活”，**不是权限控制**——模型可写 `~/.dsh`，它自己能改状态文件。真正的边界是归属、目录 containment、权限只收窄、保留路径、写范围预检与审批桥。
+
+产物写在 `<工作目录>/.dsh-dispatch/`，建议加进项目 `.gitignore`。
+
+## 限制
+
+- 没有审批门（对 `dispatch_spawn` / `dispatch_send` / `dispatch_archive` 等派发动作本身做执行前人工确认）、队列手术（改/删已排队消息）与反归档。
+- 没有逐支进度推醒：看板靠 `dispatch_status` 按需拉或侧边栏每 4 秒轮询；只有批次全部结算才回流一条汇总消息。
+- 没有自动推醒主对话去处理“某支在等审批/阻塞/空转”——待审批要靠你看主对话里的卡片或工作台。
+- 失败分类是关键词启发式（原始 `error` 保留；`max-tokens`/`forked`/未知结束原因按 failed）；Token 仅统计最近 60 条消息窗口内的 usage，不是账单；宿主明确 `session/not-found` 连续两次 reconcile（约 ≥3 秒）才判 `会话不存在/已删除`，期间看板标 `会话已删除` 且不计入运行；旧版本/已删除历史批次默认隐藏但仍在状态文件里（不会自动清理）。
+- `cwd` 是整次调用的单个参数；要给不同目录只能分多次派发。没有 worktree 隔离与自动 merge（`collect` 给实测 diff 与冲突清单，合并手工做）。
+- 人工介入/过时结果的检测只看最近 60 条对话消息窗口，更早的插话可能滚出窗口。
+- 并发的边界：`maxWorkers` 只数派发分支，不含分支内子代理；直接点进分支打字唤醒的回合不占名额，也不重开批次；对正在 `running` 的分支用 `queue` 续话跨回合不单独计一轮。
+- 内部验收清单：[docs/INTERNAL-TEST.md](INTERNAL-TEST.md)。

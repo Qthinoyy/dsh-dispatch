@@ -1,0 +1,20 @@
+- insert:
+    - id: dsh-dispatch
+      name: '@ouyangqiusheng/dsh-dispatch'
+      config:
+        maxBranches: 16
+        stalledSeconds: 90
+        hungSeconds: 300
+        maxWorkers: 4
+        reconcileAfterMs: 3000
+        approvalBridge: true
+        approvalNotify: true
+        approvalTimeoutSeconds: 900
+        reservedPaths:
+          - package.json
+          - cordis.patch.yml
+          - pnpm-lock.yaml
+          - package-lock.json
+          - CHANGELOG.md
+          - .gitignore
+        locale: zh
