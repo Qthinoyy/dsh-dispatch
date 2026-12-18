@@ -3,11 +3,15 @@
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
 包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `^0.3.0-rc.1`（实测运行版本 `0.3.0-rc.3`）
-上架状态：本地 tgz；npm 尚未发布（`plugin_audit` 46/47，唯一建议项；发布前还需创建/公开 `github.com/Qthinoyy/dsh-dispatch` 仓库）。
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.6.0`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`、Release `v0.6.0`（tgz + SHA256SUMS）；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
 
 ## 安装
 
 ```powershell
+# 推荐：从 npm 安装（发布未满 24h 时带版本号）
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.6.0
+
+# 或从 Release / tgz 资产安装
 dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.6.0.tgz
 ```
 
@@ -93,7 +97,7 @@ verify-bridge: 44 checks passed
 verify-resilience: 55 checks passed
 ```
 
-合计 **339** 项。上架审计：`plugin_audit` 46/47，唯一建议项为「包名在 npm 上不存在」（发布前需创建公开 GitHub 仓库）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
+合计 **339** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
 
 ## 报问题时请附上
 

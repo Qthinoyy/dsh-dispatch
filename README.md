@@ -106,7 +106,21 @@
 
 ## 安装
 
-### 从 tgz 安装（内部测试）
+### 从 npm 安装（推荐）
+
+```
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
+```
+
+npm 已发布 **0.6.0**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+
+```
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.6.0
+```
+
+GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.6.0>
+
+### 从 tgz / Release 资产安装
 
 ```
 dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.6.0.tgz
