@@ -41,6 +41,8 @@ const transientSessions = new Map()
 const eventsHasMore = new Set()
 const cancelCalls = []
 let cancelBehavior = null
+let promptBlocker = null
+let promptThrowFor = null
 const actionKinds = new Map()
 const fakeActionCards = {
   register(kind) { actionKinds.set(kind.action, kind); return () => actionKinds.delete(kind.action) },
@@ -70,7 +72,21 @@ const ctx = {
   commands: { register(def) { commands.set(def.name, def); return () => commands.delete(def.name) } },
   sessionController: {
     async create() { const sessionId = `s-${calls.created.length + 1}`; calls.created.push(sessionId); knownSessions.add(sessionId); return { sessionId } },
-    async prompt(request) { ensureSession(request.sessionId); calls.prompts.push(request); return { accepted: true } },
+    async prompt(request) {
+      ensureSession(request.sessionId)
+      calls.prompts.push(request)
+      if (promptThrowFor === request.sessionId) {
+        promptThrowFor = null
+        throw new Error('prompt delivery failed (fake)')
+      }
+      const blocker = promptBlocker
+      if (blocker !== null && blocker.sessionId === request.sessionId && blocker.used !== true && blocker.test(request)) {
+        blocker.used = true
+        blocker.started = true
+        await blocker.promise
+      }
+      return { accepted: true }
+    },
     async rename(request) { return { title: request.title, seq: 1 } },
     async state({ sessionId }) {
       ensureSession(sessionId)
@@ -117,6 +133,23 @@ const dispatchOf = id => saved().dispatches[id]
 const branchOf = (id, name) => dispatchOf(id).branches.find(b => b.branch === name)
 let checked = 0
 const ok = (label, condition) => { assert.ok(condition, label); checked += 1 }
+const isLosslessJson = (value, seen = new Set()) => {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
+  if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0)
+  if (typeof value !== 'object') return false
+  if (seen.has(value)) return false
+  seen.add(value)
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) if (!Object.hasOwn(value, i) || !isLosslessJson(value[i], seen)) return false
+    return Reflect.ownKeys(value).length === value.length + 1
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return false
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !Object.getOwnPropertyDescriptor(value, key)?.enumerable || !isLosslessJson(value[key], seen)) return false
+  }
+  return true
+}
 
 const turnEnd = (sessionId, kind = 'completed', error) => {
   if (kind !== 'error') inactiveSessions.add(sessionId)
@@ -550,6 +583,16 @@ const stK4b = saved()
 delete stK4b.approvals['ap-nullrec0001']
 delete stK4b.approvals['ap-arrayrec001']
 fs.writeFileSync(statePath, JSON.stringify(stK4b, null, 2))
+/* top-level approvals as an array is malformed: board must hide its ghost entries and sweep normalizes it away */
+const stK4c = saved()
+stK4c.approvals = [{ id: 'ap-ghost000001', dispatchId: 'd-ghost000001', branch: 'b1', sessionId: 'ghost-session', ownerSessionId: 'sess-A', toolName: 'ops_bash', reason: 'ghost', createdAt: Date.now() }]
+fs.writeFileSync(statePath, JSON.stringify(stK4c, null, 2))
+const boardK4 = await (await routes.get('/api/dispatch-board.data').fetch({ url: '/api/dispatch-board.data' })).json()
+ok('K4: malformed top-level approvals array is not shown as ghost pending approvals', Array.isArray(boardK4.approvals) && boardK4.approvals.length === 0)
+await triggerPump()
+await sleep(30)
+const normalizedK4 = saved().approvals
+ok('K4: sweep normalizes a malformed top-level approvals array to an empty map', normalizedK4 !== null && typeof normalizedK4 === 'object' && !Array.isArray(normalizedK4) && Object.keys(normalizedK4).length === 0)
 
 /* K5. settled done must stay done/idle even if its session gets late activity afterwards */
 const k5 = await tool('dispatch_spawn').execute({ tasks: [{ title: 'K5a', goal: '做 K5a', write_scopes: ['k5a.txt'] }] }, exec())
@@ -559,13 +602,17 @@ turnEnd(sK5, 'completed')
 await sleep(30)
 const k5Result = path.join(work, '.dsh-dispatch', idK5, 'b1', 'result.json')
 fs.mkdirSync(path.dirname(k5Result), { recursive: true })
-fs.writeFileSync(k5Result, JSON.stringify({ branch: 'b1', status: 'done', target: 'unchanged', summary: 'ok', files: [] }), 'utf8')
+fs.writeFileSync(k5Result, JSON.stringify({ branch: 'b1', status: 'done', target: 'unchanged', summary: 'ok', files: [], open: '需要复核的开放项' }), 'utf8')
 inactiveSessions.delete(sK5) // the session becomes active again after the batch settled
 branchEvents.set(sK5, [{ type: 'event', event: { type: 'tool/call', time: Date.now(), data: { name: 'ops_bash' } } }])
 const statusK5 = await tool('dispatch_status').execute({ dispatch_id: idK5 }, exec())
 ok('K5: settled done branch still reports idle/done when its session has late activity', statusK5.branches[0].status === 'idle' && statusK5.branches[0].outcome === 'done')
 const collectK5 = await tool('dispatch_collect').execute({ dispatch_id: idK5 }, exec())
 ok('K5: collect after settlement has no still-running gap and counts done (not partial)', collectK5.gaps.length === 0 && collectK5.summary.includes('完成 1') && collectK5.summary.includes('部分 0') && collectK5.counts.done === 1 && collectK5.counts.partial === 0)
+const boardK5 = await (await routes.get('/api/dispatch-board.data').fetch({ url: '/api/dispatch-board.data' })).json()
+const boardK5Branch = boardK5.dispatches.find(d => d.id === idK5).branches.find(b => b.branch === 'b1')
+ok('K5: board counts a string open as one open item', boardK5Branch.result !== null && boardK5Branch.result.open === 1)
+ok('output hygiene: tool results stay lossless JSON (no undefined / NaN / Infinity)', [statusA, collectA, statusJ1, statusK5, collectK5, k2probe].every(value => isLosslessJson(value)))
 
 /* L5. mkdir failure must throw before any state record is written (no orphan running batch) */
 const blockedDir = path.join(work, 'blocked-cwd')
@@ -580,6 +627,64 @@ try {
 }
 const afterL5 = JSON.stringify(Object.keys(saved().dispatches).sort())
 ok('L5: mkdir failure throws and leaves no orphan running/queued batch in state', l5Error.length > 0 && beforeL5 === afterL5)
+
+/* L4. queued continuation ordering when a direct dispatch_send arrives while the first prompt is in flight */
+const l4t = await tool('dispatch_spawn').execute({ tasks: [{ title: 'L4 target', goal: '做 L4 target', write_scopes: ['l4t.txt'] }] }, exec())
+const idL4T = l4t.dispatch_id
+const sL4T = l4t.branches[0].session_id
+const l4b = await tool('dispatch_spawn').execute({ tasks: [
+  { title: 'L4 blocker 1', goal: '做 L4 blocker 1', write_scopes: ['l4b1.txt'] },
+  { title: 'L4 blocker 2', goal: '做 L4 blocker 2', write_scopes: ['l4b2.txt'] },
+] }, exec())
+const idL4B = l4b.dispatch_id
+const sL4B1 = l4b.branches[0].session_id
+const sL4B2 = l4b.branches[1].session_id
+ok('L4 setup: target + first blocker running, second blocker queued', branchOf(idL4T, 'b1').state === 'running' && branchOf(idL4B, 'b1').state === 'running' && branchOf(idL4B, 'b2').state === 'queued')
+turnEnd(sL4T, 'completed')
+await sleep(60)
+ok('L4 setup: after target settles the freed slot starts blocker 2, so both slots are occupied', branchOf(idL4B, 'b1').state === 'running' && branchOf(idL4B, 'b2').state === 'running' && branchOf(idL4T, 'b1').state === 'settled')
+const l4m1 = await tool('dispatch_send').execute({ dispatch_id: idL4T, branch: 'b1', message: '续派 L4-1' }, exec())
+const l4m2 = await tool('dispatch_send').execute({ dispatch_id: idL4T, branch: 'b1', message: '续派 L4-2' }, exec())
+ok('L4 setup: target reopens queued with both messages pending while slots are full', l4m1.queued === true && l4m2.queued === true && branchOf(idL4T, 'b1').state === 'queued' && branchOf(idL4T, 'b1').pendingSends.length === 2)
+let releasePrompt
+const gatePromise = new Promise((resolve) => { releasePrompt = resolve })
+promptBlocker = { sessionId: sL4T, used: false, started: false, test: request => String(request.requestId).includes(':send'), promise: gatePromise }
+turnEnd(sL4B1, 'completed')
+for (let i = 0; i < 100 && promptBlocker.started !== true; i += 1) await sleep(10)
+ok('L4: first queued continuation prompt is in flight (blocked in the fake host)', promptBlocker.started === true)
+const l4m3Promise = tool('dispatch_send').execute({ dispatch_id: idL4T, branch: 'b1', message: '续派 L4-3' }, exec())
+await sleep(25)
+const l4Before = calls.prompts.filter(r => r.sessionId === sL4T && String(r.requestId).includes(':send')).map(r => r.content[0].text)
+ok('L4: a later direct message does not jump ahead of the pending queue', l4Before.includes('续派 L4-1') && !l4Before.includes('续派 L4-3') && !l4Before.includes('续派 L4-2'))
+releasePrompt()
+promptBlocker = null
+const l4m3 = await l4m3Promise
+ok('L4: direct send during drain is accepted while the branch is running', l4m3.accepted === true && l4m3.queued === false)
+await sleep(80)
+const l4After = calls.prompts.filter(r => r.sessionId === sL4T && String(r.requestId).includes(':send')).map(r => r.content[0].text)
+ok('L4: delivery order is queued L4-1, L4-2, then the new direct L4-3', JSON.stringify(l4After.slice(-3)) === JSON.stringify(['续派 L4-1', '续派 L4-2', '续派 L4-3']))
+turnEnd(sL4T, 'completed')
+turnEnd(sL4B2, 'completed')
+await sleep(60)
+
+/* L6. a failed direct send restores the optimistically changed batch/branch metadata */
+const l6 = await tool('dispatch_spawn').execute({ tasks: [{ title: 'L6a', goal: '做 L6a', write_scopes: ['l6a.txt'] }] }, exec())
+const idL6 = l6.dispatch_id
+const sL6 = l6.branches[0].session_id
+const beforeL6 = saved().dispatches[idL6]
+const beforeL6Branch = branchOf(idL6, 'b1')
+promptThrowFor = sL6
+let l6Error = ''
+try {
+  await tool('dispatch_send').execute({ dispatch_id: idL6, branch: 'b1', message: '这条投递会失败' }, exec())
+} catch (error) {
+  l6Error = String(error && error.message ? error.message : error)
+}
+const afterL6 = saved().dispatches[idL6]
+const afterL6Branch = branchOf(idL6, 'b1')
+ok('L6: failed send throws and restores status/summary flags/startedAt', l6Error.includes('prompt delivery failed') && afterL6.status === beforeL6.status && afterL6.summarySent === beforeL6.summarySent && afterL6.summaryAttempts === beforeL6.summaryAttempts && afterL6Branch.startedAt === beforeL6Branch.startedAt && afterL6Branch.state === 'running')
+turnEnd(sL6, 'completed')
+await sleep(40)
 
 /* cancelling an already finished branch must not reopen its batch or reset its summary flag */
 const cancelSettled = await tool('dispatch_cancel').execute({ dispatch_id: idA, branch: 'b1' }, exec())

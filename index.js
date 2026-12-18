@@ -21,9 +21,11 @@ import {
   buildReport,
   buildTaskPayload,
   classifyResult,
+  countRows,
   foldBranch,
   line,
   newDispatchId,
+  openItemsOf,
   requestId,
   sumTokens,
 } from './lib/model.js'
@@ -567,6 +569,20 @@ export function apply(ctx, config = {}) {
     })
   }
 
+  // Per-session prompt ordering: a reopened branch's queued continuation
+  // messages and any direct dispatch_send while that drain is in flight share
+  // one chain. Enqueueing all queued items before the first await means a new
+  // send always lands after the already-queued ones (FIFO), never between them.
+  const sendChains = new Map()
+  const enqueueSessionPrompt = (sessionId, fn) => {
+    const previous = sendChains.get(sessionId) || Promise.resolve()
+    const run = previous.catch(() => {}).then(fn)
+    const tail = run.catch(() => {})
+    sendChains.set(sessionId, tail)
+    tail.then(() => { if (sendChains.get(sessionId) === tail) sendChains.delete(sessionId) })
+    return run
+  }
+
   const startBranchTask = async (dispatchId, branchName) => {
     const snapshot = readState()
     const dispatch = snapshot.dispatches[dispatchId]
@@ -598,14 +614,16 @@ export function apply(ctx, config = {}) {
           settleBranch(dispatchId, branchName, 'failed', 'queued continuation carried no message')
           return false
         }
-        for (const item of pendingSends) {
-          await ctx.sessionController.prompt({
-            requestId: requestId(`${dispatchId}:${branchName}:send`),
-            sessionId: entry.sessionId,
-            mode: item.mode === 'steer' ? 'steer' : 'queue',
-            content: [{ type: 'text', text: String(item.message) }],
-          }, internalSignal())
-        }
+        // Enqueue every queued message now, in order, before awaiting any of
+        // them: a new dispatch_send that arrives while the first prompt is in
+        // flight then queues behind all of them instead of jumping the line.
+        const queued = pendingSends.map(item => enqueueSessionPrompt(entry.sessionId, () => ctx.sessionController.prompt({
+          requestId: requestId(`${dispatchId}:${branchName}:send`),
+          sessionId: entry.sessionId,
+          mode: item.mode === 'steer' ? 'steer' : 'queue',
+          content: [{ type: 'text', text: String(item.message) }],
+        }, internalSignal())))
+        await Promise.all(queued)
         return true
       } catch (error) {
         settleBranch(dispatchId, branchName, 'failed', error instanceof Error ? error.message : String(error))
@@ -714,15 +732,12 @@ export function apply(ctx, config = {}) {
       if ((waitWatchers.get(dispatch.id) || 0) > 0) continue
       if (!dispatch.branches.every(entry => entry.state === 'settled')) continue
       if (typeof dispatch.ownerSessionId !== 'string') continue
-      const tally = { done: 0, partial: 0, blocked: 0, changed: 0, aborted: 0, missing: 0, invalid: 0, cancelled: 0, failed: 0 }
-      for (const entry of dispatch.branches) {
-        if (entry.outcome === 'cancelled') { tally.cancelled += 1; continue }
-        if (entry.outcome === 'failed') { tally.failed += 1; continue }
-        const { value: result } = entry.sessionId === undefined ? { value: undefined } : readResult(dispatch, entry.branch)
-        const verdict = classifyResult(result).kind
-        if (verdict in tally) tally[verdict] += 1
-        else tally.missing += 1
-      }
+      // Quote the same tallies as dispatch_collect: read each row with the same
+      // status/verdict rules (outcome, result errors, staleness) and count via
+      // countRows so the relayed summary can never contradict the later report.
+      const rows = []
+      for (const entry of dispatch.branches) rows.push(await readRow(dispatch, entry, internalSignal()))
+      const tally = countRows(rows)
       const text = [
         `[贪心的包工头] 批次 ${dispatch.id} 已全部结算（${dispatch.branches.length} 支）：完成 ${tally.done}，部分 ${tally.partial}，阻塞 ${tally.blocked}，改向 ${tally.changed}，中止 ${tally.aborted}，无结果 ${tally.missing}，不合格 ${tally.invalid}，取消 ${tally.cancelled}，失败 ${tally.failed}。`,
         `调用 dispatch_collect({ dispatch_id: "${dispatch.id}" }) 获取缺口与写冲突的完整报告。`,
@@ -973,7 +988,17 @@ export function apply(ctx, config = {}) {
   /* ---------------------------------------------------- approval bridge */
 
   const pendingApprovals = new Map()
-  const approvalTimeoutMs = () => Math.max(0.05, Number(cfg.approvalTimeoutSeconds) || 900) * 1000
+  const approvalTimeoutSeconds = () => {
+    const n = Number(cfg.approvalTimeoutSeconds)
+    if (!Number.isFinite(n) || n <= 0) return 900
+    return Math.min(604800, Math.max(0.05, n))
+  }
+  const approvalTimeoutMs = () => Math.round(approvalTimeoutSeconds() * 1000)
+  const formatApprovalTimeout = () => {
+    const seconds = approvalTimeoutSeconds()
+    if (seconds < 1) return `${Math.max(1, Math.round(seconds * 1000))} 毫秒`
+    return `${Number.isInteger(seconds) ? seconds : Number(seconds.toFixed(2))} 秒`
+  }
   const approvalExpired = (record, now = Date.now()) => now - (Number(record && record.createdAt) || 0) > approvalTimeoutMs()
   const runningBranchOfApproval = (record) => {
     if (!record || typeof record.sessionId !== 'string' || record.sessionId.length === 0) return undefined
@@ -1015,7 +1040,15 @@ export function apply(ctx, config = {}) {
    */
   const sweepStaleApprovals = async () => {
     const approvals = readState().approvals
-    if (approvals === null || approvals === undefined || typeof approvals !== 'object' || Array.isArray(approvals)) return
+    if (approvals === undefined) return
+    if (approvals === null || typeof approvals !== 'object' || Array.isArray(approvals)) {
+      // A malformed top-level approvals container is not something any waiter
+      // can own: reset it so stale entries stop showing up as ghost pending cards.
+      mutateState((state) => {
+        if (state.approvals === null || typeof state.approvals !== 'object' || Array.isArray(state.approvals)) state.approvals = {}
+      })
+      return
+    }
     const now = Date.now()
     for (const [approvalId, record] of Object.entries(approvals)) {
       if (record === null || record === undefined || typeof record !== 'object' || Array.isArray(record)) continue
@@ -1154,7 +1187,10 @@ export function apply(ctx, config = {}) {
         }
         const decision = { cardId: proposal.cardId, action: APPROVAL_ACTION, phase, data: { approvalId } }
         try {
-          cards.record(agent, decision)
+          // ActionCards.record is synchronous in the host, but tolerate a
+          // Promise-returning implementation too: a rejection must not become
+          // an unhandled rejection or break the click result.
+          void Promise.resolve(cards.record(agent, decision)).catch(() => {})
         } catch {
           // The card state is still reported in the result; recording only updates the chat card.
         }
@@ -1199,8 +1235,7 @@ export function apply(ctx, config = {}) {
         if (typeof dispatch.ownerSessionId !== 'string' || dispatch.ownerSessionId === sessionId) return next()
 
         const approvalId = `ap-${randomUUID().replace(/-/g, '').slice(0, 10)}`
-        const timeoutSeconds = Number(cfg.approvalTimeoutSeconds) || 900
-        const timeoutMs = Math.max(0.05, timeoutSeconds) * 1000
+        const timeoutMs = approvalTimeoutMs()
         const reason = typeof req.reason === 'string' ? req.reason.slice(0, 500) : ''
         const toolName = String(req.toolName || 'unknown')
         const record = {
@@ -1255,7 +1290,7 @@ export function apply(ctx, config = {}) {
           `  "details": { "approvalId": "${approvalId}" }`,
           '}',
           '```',
-          `不处理将在 ${Math.round(timeoutSeconds)} 秒后按取消处理（fail closed）。`,
+          `不处理将在 ${formatApprovalTimeout()}后按取消处理（fail closed）。`,
         ].join('\n')
         try {
           await ctx.sessionController.prompt({
@@ -1844,6 +1879,16 @@ export function apply(ctx, config = {}) {
       if (entry.state === 'running') {
         // Already active: deliver directly; the batch stays (or becomes) open and
         // its summary is refreshed after this branch settles again.
+        const prior = (() => {
+          const record = readState().dispatches[dispatch.id]
+          const target = record && Array.isArray(record.branches) ? record.branches.find(b => b.branch === entry.branch) : undefined
+          return {
+            status: record === undefined ? undefined : record.status,
+            summarySent: record === undefined ? undefined : record.summarySent,
+            summaryAttempts: record === undefined ? undefined : record.summaryAttempts,
+            startedAt: target === undefined ? undefined : target.startedAt,
+          }
+        })()
         mutateState((state) => {
           const record = state.dispatches[dispatch.id]
           if (record === undefined) return
@@ -1853,12 +1898,28 @@ export function apply(ctx, config = {}) {
           const target = Array.isArray(record.branches) ? record.branches.find(b => b.branch === entry.branch) : undefined
           if (target !== undefined) target.startedAt = Date.now()
         })
-        await ctx.sessionController.prompt({
-          requestId: requestId(`${dispatch.id}:${entry.branch}:send`),
-          sessionId: entry.sessionId,
-          mode,
-          content: [{ type: 'text', text: args.message }],
-        }, exec.signal)
+        try {
+          await enqueueSessionPrompt(entry.sessionId, () => ctx.sessionController.prompt({
+            requestId: requestId(`${dispatch.id}:${entry.branch}:send`),
+            sessionId: entry.sessionId,
+            mode,
+            content: [{ type: 'text', text: args.message }],
+          }, exec.signal))
+        } catch (error) {
+          // Delivery failed: put the batch/branch metadata back exactly as it was
+          // instead of leaving a half-refreshed running round behind.
+          mutateState((state) => {
+            const record = state.dispatches[dispatch.id]
+            if (record === undefined) return
+            if (prior.status !== undefined) record.status = prior.status
+            if (prior.summarySent !== undefined) record.summarySent = prior.summarySent
+            if (prior.summaryAttempts === undefined) delete record.summaryAttempts
+            else record.summaryAttempts = prior.summaryAttempts
+            const target = Array.isArray(record.branches) ? record.branches.find(b => b.branch === entry.branch) : undefined
+            if (target !== undefined && prior.startedAt !== undefined) target.startedAt = prior.startedAt
+          })
+          throw error
+        }
         return { accepted: true, session_id: entry.sessionId, mode, queued: false }
       }
 
@@ -1936,6 +1997,14 @@ export function apply(ctx, config = {}) {
         return { accepted: true, session_id: entry.sessionId || '' }
       }
       let accepted = false
+      const prior = (() => {
+        const record = readState().dispatches[dispatch.id]
+        return record === undefined ? undefined : {
+          status: record.status,
+          summarySent: record.summarySent,
+          summaryAttempts: record.summaryAttempts,
+        }
+      })()
       try {
         mutateState((state) => {
           const record = state.dispatches[dispatch.id]
@@ -1948,6 +2017,16 @@ export function apply(ctx, config = {}) {
         accepted = true
       } catch {
         accepted = false
+        // Cancel failed: restore the batch metadata we optimistically reset.
+        if (prior !== undefined) {
+          mutateState((state) => {
+            const record = state.dispatches[dispatch.id]
+            if (record === undefined) return
+            record.status = prior.status
+            record.summarySent = prior.summarySent
+            record.summaryAttempts = prior.summaryAttempts
+          })
+        }
       }
       return { accepted, session_id: entry.sessionId }
     },
@@ -2167,7 +2246,8 @@ export function apply(ctx, config = {}) {
   const boardData = async () => {
     const state = readState()
     const agentsSummary = subagentSummary()
-    const pendingList = Object.values(state.approvals || {}).filter(item => item && typeof item === 'object' && !Array.isArray(item) && item.decision === undefined)
+    const approvalsMap = state.approvals && typeof state.approvals === 'object' && !Array.isArray(state.approvals) ? state.approvals : {}
+    const pendingList = Object.values(approvalsMap).filter(item => item && typeof item === 'object' && !Array.isArray(item) && item.decision === undefined)
     const raw = Object.values(state.dispatches)
       .filter(item => item && Array.isArray(item.branches))
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
@@ -2186,7 +2266,7 @@ export function apply(ctx, config = {}) {
               summary: typeof value.summary === 'string' ? value.summary.slice(0, 300) : '',
               status: value.status,
               target: value.target,
-              open: Array.isArray(value.open) ? value.open.length : 0,
+              open: openItemsOf(value).length,
             }
           }
         } catch {

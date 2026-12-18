@@ -1,5 +1,20 @@
 # 更新记录
 
+## 0.7.4
+
+> 0.7.3 审计的 5 个低优先项 + 新观察中的低风险部分；不改队列/审批主语义（L4/L6 为窄窗口修正）。
+
+- **计数同源**：抽取 `countRows(rows)`，`buildReport`、`dispatch_collect.counts`、`REPORT.md`「结果统计」、`notifySettled` 回流摘要共用；回流改为逐支 `readRow` 后计数，不再与 collect 口径漂移（aborted/blocked+done、非法 JSON 等）。
+- **runtime-downgrade 文案**：改为“运行时未正常结束（hung/unknown/stalled/aborted/blocked）、仍在运行或结果已过时，已按部分完成计”（failed 已排除，不再写“运行时报错”）；`needs-approval+done` 保持按结果文件计 done，写入已知低优先语义。
+- **超时配置**：`approvalTimeoutSeconds` 有限化并夹取 **0.05–604800 秒**（7 天）；非法/0/NaN/Infinity 回退 900；`approvalTimeoutMs()` 取整；提示文案按实际值（<1 秒显示毫秒），不再出现 -1/0 秒或 Node TimeoutOverflowWarning。
+- **approvals 畸形数据**：sweep 对顶层非 plain-object 的 `approvals`（数组/null/字符串）写回 `{}`；看板 pending 只取 plain object，不显示幽灵审批；单条 null/数组记录仍 refused。
+- **看板 open**：`boardData.result.open` 改用 `openItemsOf()`（字符串计 1、空白忽略）。
+- **L4 续派顺序**：每 session 一条 `sendChains`；重开 drain 先把全部 `pendingSends` 入链再并行等待；`dispatch_send` 直投走同一链，drain 期间新消息排在已入链消息之后。
+- **L6 失败回滚**：`dispatch_send` running 路径快照 `status/summarySent/summaryAttempts/startedAt`，prompt 失败还原；`dispatch_cancel` 失败还原批次摘要字段。
+- **`cards.record` 异步拒绝**：`Promise.resolve(cards.record(...)).catch(() => {})`，同步 throw 仍 catch。
+- **文档全量校订**：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 按实现逐项核对并更新 0.7.4；修正历史版本误写（INTERNAL-TEST 子代理 ≤2 建议取消是 0.7.1，不是 0.7.2）、DETAIL collect 返回字段、ownership 动作列表补 `wait`、client 注释路径补前导 `/`、README 正常超时/重载 sweep 语义、补单实例 L3/裁剪 L2/子代理计数 L9 已知限制；package description 更新为当前能力（194 字符 ≤200）；locale 描述核对无过时。
+- **测试**：`verify-resilience` 103→115（K4 approvals 数组归一与看板、K5 字符串 open、L4 FIFO gate、L6 失败回滚、lossless-JSON 输出卫生）；smoke 10 / model 114 / host 85 / queue 51 / bridge 47 / resilience 115 = **422** 全过。
+
 ## 0.7.3
 
 - **真实宿主验证修正（durable done 优先）**：0.7.2 发布后在本机真实批次 `d-0b2fc7b01eb2` 上验证时发现：批次已收集（分支 `settled/done`）后，若该分支会话又因晚到活动处于运行态（晚到消息/子代理通知/有人点进去续写），`readRow` 只在窗口不可读/未知时才把 done 归 `idle`，于是 `dispatch_status` 显示 `running`、`dispatch_collect` 报 `still-running` 并把已交付的 done 降级为 partial——与看板（按 state settled 计数）和 durable outcome 矛盾。修复：`entry.state==='settled' && entry.outcome==='done` 时 `effectiveStatus` 一律 `idle`；晚到会话活动不再翻转已完成批次。
@@ -17,7 +32,7 @@
 - **L7**：`classifyError` 覆盖 `max_tokens`/`max tokens` 变体（→ 输出超限（max-tokens）），并将 `context deadline exceeded`/`deadline exceeded` 归为 连接/请求超时（排在 context 前）；仍是启发式。
 - **L8 报告口径**：`counts` 新增 `failed` 桶，`status==='failed'` 只计 failed、逐支标题「失败（运行时；…）」、不再写“按部分完成计”；`runtime-downgrade` 只统计非 failed 的 hung/unknown/stalled/aborted/blocked(+done/partial) 与 still-running/stale；逐支「遗留」用 `openItemsOf` 支持字符串/数组 `open`；`REPORT.md` 新增「## 结果统计」节；`dispatch_collect` 摘要加「失败 N」并返回 `counts`；移除恒真 `if (gaps.length===0)` 包裹。
 - **L10**：移除未使用 `md` 导入；README/DETAIL/DESIGN 补充看板只读路由经宿主 owner 鉴权（非 owner 401/403）但对 owner 全局可见（非跨会话机密），并明确正常超时/失败计数/并发口径等边界。
-- **真实宿主输出修复（派发时发现）**：`dispatch_status`/`dispatch_wait` 的 `session_id` 在 queued 分支为 undefined，触发宿主 lossless-JSON 校验拒绝；输出全面有限化（`finiteNumber`/`outputTokens`/`|| ''`/条件展开），并清理可能 undefined/NaN/Infinity 的字段；`agent_branches` 输出清洗有自动化检查。
+- **真实宿主输出修复（派发时发现）**：`dispatch_status`/`dispatch_wait` 的 `session_id` 在 queued 分支为 undefined，触发宿主 lossless-JSON 校验拒绝；输出全面有限化（`finiteNumber`/`outputTokens`/`|| ''`/条件展开），并清理可能 undefined/NaN/Infinity 的字段；工具输出清洗有自动化断言：`verify-resilience` 的 lossless-JSON 卫生检查确认返回对象无 undefined/NaN/Infinity（含 `session_id`/`branch`/`tokens` 等兜底）。
 - **测试**：`verify-model` 112→114（failed 标签/统计节/字符串 open/桶不变量）；`verify-bridge` 47（M2 真实 `ctx.inject` 延迟注册、disposer、无重复注册、旧点击路径）；`verify-resilience` 89→101（活审批保护、重载遗留 sweep 释放槽位、cancel→turn/end 竞态、挂起 cancel 不阻塞 spawn、已结算分支旧卡 expired、null 记录 refused、L7 max_tokens/context deadline E2E、L8 失败计数、L5 mkdir 失败无孤儿）；`verify-host` 85、`smoke` 10 不变；合计 **408** 全过（QA 另做变异/稳定性/独立对抗：30 变异 12 killed、30 逃逸测试缺口已记录为后续加固，不阻塞本版；稳定性 resilience×5/bridge×3/model×3 全过）。
 - **文档**：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 同步 0.7.2 行为、测试计数 408、版本号与 npm/Release/tgz 链接；`dist/贪心的包工头-内部测试说明.md` 同步。
 - **发布**：npm `@ouyangqiusheng/dsh-dispatch@0.7.2`、GitHub Release `v0.7.2`、市场 PR #24236 的条目 tarball 指向 v0.7.2；QA 报告见 `_reviews/qa-0.7.2.md`（工作区，不随包）。

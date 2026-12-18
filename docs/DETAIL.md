@@ -27,7 +27,7 @@
 | `dispatch_wait` | 阻塞等待某批全部分支结算（默认 30 秒、最长 300 秒）；返回 `settled`/`timed_out`、当前看板与逐支状态，已结算批次立即返回；不取消分支；等到结算时结果随 `dispatch_wait` 返回，不再另发一条汇总消息（超时则后续照常回流） |
 | `dispatch_send` | 往某一支投话：`queue` 等当前轮结束，`steer` 立刻纠偏；发给**已结算**分支会**重开批次**（重占并发、重置汇总） |
 | `dispatch_cancel` | 停某一支当前轮（排队消息保留）；也能取消排队未开工或因续派等位的分支（`cancelled_by_user`） |
-| `dispatch_collect` | 汇总：读结果文件 + 运行时状态 + 失败原因/分类 + Token 合计，产出 `REPORT.md` 与缺口/写冲突/遗留清单；输出含 `tokens`；0.7.2 起摘要与报告 `counts` 含「失败 N」/`failed` 计数，逐支「遗留」兼容字符串/数组 `open` |
+| `dispatch_collect` | 汇总：读结果文件 + 运行时状态 + 失败原因/分类 + Token 合计，产出 `REPORT.md` 与缺口/写冲突/遗留清单；输出含 `tokens`/`agents`/`window`/`counts`（10 桶，含 `failed`）；摘要「失败 N」、`REPORT.md`「结果统计」与回流摘要同源（`countRows`，0.7.4）；逐支「遗留」兼容字符串/数组 `open`；`REPORT.md` 逐支 failed 标「失败（运行时；…）」 |
 | `dispatch_archive` | 把整批分支从侧栏归档（不停止它们，无反归档） |
 
 ### 并发队列与批次回流
@@ -102,7 +102,7 @@
 
 ## 安全边界
 
-- **批次有归属**：只有发起它的会话能 status / send / cancel / collect / archive。
+- **批次有归属**：只有发起它的会话能 status / wait / send / cancel / collect / archive。
 - **目录必须在本会话目录内**：`cwd` 落在会话目录之外一律拒绝（沙箱边界跟着 cwd 走）。
 - **分支不能再派发**：深度固定为 1（即使分支自己的开关被打开也不能再 `dispatch_spawn`）。
 - **看板只读路由的数据范围（0.7.2 明确，L10）**：`GET /api/dispatch-board.data` 走宿主路由层的 owner 鉴权（非 owner 请求会被拒 401/403），但对 owner 是全局的：本机 owner 的任意会话页面都能读到所有批次的标题、目标、摘要、审批原因等派发元数据，不是跨会话机密，属于全局看板的设计例外；写操作仍按批次归属校验。
@@ -122,10 +122,11 @@
 - 没有自动推醒主对话去处理“某支在等审批/阻塞/空转”——待审批要靠你看主对话里的卡片或工作台。
 - 失败分类是关键词启发式（原始 `error` 保留；输出超限含 `max-tokens` / `max_tokens` / `max tokens`，`context deadline exceeded` 归连接/请求超时；`max-tokens` 变体/`forked`/未知结束原因按 failed）；Token 仅统计最近 `eventWindowMessages` 条消息窗口（默认 60、可配 20–300）内的 usage，不是账单；窗口截断会标注并点名，调大窗口可降低漏计但不能保证全量；宿主明确 `session/not-found` 连续两次 reconcile（约 ≥3 秒）才判 `会话不存在/已删除`，期间看板标 `会话已删除` 且不计入运行；旧版本/已删除历史批次默认隐藏但仍在状态文件里（不会自动清理）。
 - 审批生命周期（0.7.2）：pending 审批只在本进程有活等待者且未超时时阻塞 reconcile；正常超时只让审批请求返回 `cancelled`/`timeout`（不强行 cancel 分支）；重载/重启遗留的无等待者 pending 被 sweep 标 `expired`/`timeout`，对应 running 分支先结算 `cancelled` 再异步 best-effort cancel（释放槽位、依赖者 `dependency_cancelled`、不阻塞 pump）；已结算/已删除分支旧卡不再放行 `allowed-once`，null/坏记录 refused。
+- **0.7.4 卫生版**：超时配置有限化并夹取 0.05–604800 秒（非法/0/NaN/Infinity→900，提示按实际值，<1 秒显示毫秒）；`cards.record` 同步 throw 与 Promise rejection 都兜底；顶层 approvals 数组/null/字符串被 sweep 归一为 `{}` 且看板不显示幽灵 pending；`boardData.result.open` 用 `openItemsOf` 统计（字符串计 1、空白忽略）；同一分支 session 的 prompt 串行化——重开 drain 先一次性入链全部 `pendingSends`，新的 `dispatch_send` 排后不插队（L4）；`dispatch_send` 直投失败/`dispatch_cancel` 抛错时还原乐观改动的批次/分支字段（L6）；`countRows` 同时供 `dispatch_collect.counts`、`REPORT.md`「结果统计」与结算回流摘要使用，`runtime-downgrade` 文案不再提 failed；`verify-resilience` 增至 115（新增 approvals 数组、open、L4、L6、lossless JSON 断言），合计 **422**。
 - 建批与报告（0.7.2）：`dispatch_spawn` 先创建批次目录再写 state，`mkdir` 失败不会留下孤儿 `running` 批次（L5）；collect 摘要新增「失败 N」并返回 `counts`（含 `failed`），`REPORT.md` 增「结果统计」节、failed 行标「失败（运行时；…）」只计 failed（hung/unknown/stalled/aborted/blocked + done/partial 才计 partial），逐支「遗留」支持字符串与字符串数组 `open`（L8）；`GET api/dispatch-board.data` 走宿主 owner 鉴权（非 owner 401/403），但对 owner 全局只读可见（L10，见安全边界）。
 - `cwd` 是整次调用的单个参数；要给不同目录只能分多次派发。没有 worktree 隔离与自动 merge（`collect` 给实测 diff 与冲突清单，合并手工做）。
 - 人工介入/过时结果的检测只看最近 `eventWindowMessages` 条对话消息窗口（默认 60、可配 20–300）；更早的插话可能滚出窗口，窗口截断会显式提示；`result-stale` 仍看最近回合/消息。
 - 并发的边界：`maxWorkers` 只数派发分支，不含分支内子代理；0.7.0 起子代理活跃/累计可见（内存计数、重载清零），`team: off` 的任务包要求分支不自开子代理，但没有硬上限；直接点进分支打字唤醒的回合不占名额，也不重开批次；对正在 `running` 的分支用 `queue` 续话跨回合不单独计一轮。硬并发请压在模型/宿主机层。
 - 开关（`/dispatch on|off`）不是安全边界：状态文件在 `~/.dsh`，模型可改；它只是行为约定，不能当权限控制。
+- 单实例假设与低优先限制：state 读改写在单 host 进程内同步原子替换，**没有跨进程锁/版本校验**（L3；多个 host 共享 `$DSH_HOME` 同时写可能丢更新或突破 `maxWorkers`）；审批列表只裁剪已决记录（L2，总数约 100，未决靠超时/sweep 清理）；子代理记账为内存 Map（L9，约 600 活跃才触发清理、插件重载清零），仅可见性非硬限制。
 - 内部验收清单：[docs/INTERNAL-TEST.md](INTERNAL-TEST.md)。
-

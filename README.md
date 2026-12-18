@@ -118,18 +118,18 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.7.3**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.4**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.3
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.4
 ```
 
-GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.7.3>
+GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.7.4>
 
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.3.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.4.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。
@@ -169,13 +169,25 @@ config:
 
 测试：包内自带 `test/` 与 `scripts/`，装好后在包目录跑 `npm test`。内部验收清单见包内 [docs/INTERNAL-TEST.md](docs/INTERNAL-TEST.md)（开发工作区 `dist/贪心的包工头-内部测试说明.md` 为同一份同步副本，不随 npm 包发布）。
 
+## 0.7.4 低优先卫生版（0.7.3 审计后）
+
+- **报告/摘要同源**：实际计数抽取为 `countRows(rows)`，`dispatch_collect` 的 `counts`、`REPORT.md`「结果统计」与结算回流摘要使用同一套规则；`runtime-downgrade` 文案改为“运行时未正常结束（hung/unknown/stalled/aborted/blocked）、仍在运行或结果已过时”，不再提已排除的 failed。
+- **超时配置**：`approvalTimeoutSeconds` 有限化并夹取到 **0.05–604800 秒（7 天）**，非法/0/NaN/Infinity 回退 900；提示文案按实际值显示（不足 1 秒显示毫秒），不再出现 -1/0 秒或 setTimeout 溢出告警。
+- **approvals 畸形数据**：顶层 `approvals` 为数组/null/字符串时 sweep 归一为 `{}`，看板不显示幽灵 pending；单条 null/数组仍 refused。
+- **看板 open 计数**：`boardData` 的 `result.open` 改用 `openItemsOf()`，字符串型 `open` 计 1、空白忽略。
+- **续派顺序（L4）**：同一分支 session 的 prompt 走串行链；重开 drain 先把所有 `pendingSends` 入链再等待，drain 期间新的 `dispatch_send` 排在其后，不再插队。
+- **失败回滚（L6）**：`dispatch_send` 直投失败时还原 `status/summarySent/summaryAttempts/startedAt`；`dispatch_cancel` 抛错时还原批次摘要字段。
+- **`cards.record` 异步拒绝兜底**：同步 throw 与 Promise rejection 都被吞掉，不影响点击结果、不产生 unhandledRejection。
+- **文档与测试**：本文件、DETAIL、DESIGN、INTERNAL-TEST、CHANGELOG 逐条对照实现校订；`verify-resilience` 增补 approvals 数组、看板 open、L4 顺序、L6 回滚、输出 lossless JSON 断言（合计 **422** 项）。
+- **已知限制（不改代码）**：L2 审批列表只裁剪已决记录（保留到约 100；未决由超时/sweep 清理）；L3 state 读改写无跨进程锁，按单 host 实例设计，多进程共享 `$DSH_HOME` 不保证强一致/maxWorkers 强约束；L9 子代理记账是内存计数（上限约 600 活跃才触发清理，插件重载清零），仅可见性不是硬限流；`needs-approval` 分支若已有 done 结果仍按结果文件计 done（缺口另列）。
+
 ## 已知限制
 
 - 权限默认继承本会话的预设（`permission: inherit`）：可显式收窄、不可放大（沙箱档与审批策略都比），你自己处于 `custom`/`auto`（没有具名预设）时**拒绝派发**，`permission: 'off'` 在部署默认比你宽时也被拒；回写权限失败/读回不一致会归档该分支、把该支标 `failed` 并记录原因（fail-closed，不会带部署默认权限去跑；不再向整批抛错）。**继承是派发那一刻的快照**：你之后再改自己的权限，不会回溯影响已经派出的分支。分支继承到 `ask` 时，越出继承权限的操作会按上文走审批桥：分支提权重试 → 按钮卡片回到发起对话 → 你点「允许一次 / 拒绝」，授权只对当次工具调用有效，不改分支预设。
 - 没有逐支进度推醒：看板靠 `dispatch_status` 按需拉或侧边栏面板每 4 秒轮询；只有整批全部结算（或续派后的新一轮全部结算）才回流**一条**汇总消息；待审批、阻塞、空转不会单独推醒主对话。要等结果用 `dispatch_wait`（阻塞到全结算或超时），或继续做别的。
 - **诊断与 Token 的边界**：失败原因取自 `turn/end` 的 error（`code: message`）并做关键词分类（输出超限：`max-tokens` / `max_tokens` / `max tokens` / output token limit；连接/请求超时含 `context deadline exceeded`；限流 429、上下文超限、鉴权失败、上游服务错误、模型/运行错误、会话不存在/已删除、会话中断/已卸载、状态读取失败）；`max-tokens` 及其 `max_tokens` 变体、`forked` 或未知结束原因一律算 failed 而非 done。分类是启发式，原始消息保留在 `error`。Token 只统计事件窗口内 `assistant/message` 的 usage（输入 `input` + 缓存读 `cacheRead` + 缓存写 `cacheWrite` + 输出 `output` = `total`；最近 `eventWindowMessages` 条消息窗口、默认 60、可配 20–300，不是计费账单；更早的调用滚出窗口就不在内；`steps` 是窗口内 assistant/message 条数）。窗口被截断会显式标注并点名分支，调大窗口可降低漏计但不能保证全量。已删除会话的 failed 一般删后约 5–10 秒收敛；瞬态读错不会触发它。
 - 历史批次（旧版本记录、已删除会话）始终保留在状态文件里，工作台默认隐藏可切换显示；`dispatch_archive` 仍可归档活分支，状态文件目前不会自动清理旧批次。
-- 没有队列手术与审批门（v1）；审批桥已实现（见上）。`maxWorkers` 只数派发分支：分支里用 `team: on`/`subagent` 再开的子代理、以及你直接点进分支打字唤醒的回合不占名额；对正在 `running` 的分支用 `queue` 续话跨回合也不单独计一轮。**0.7.0 起**实时展示活跃/累计子代理（`dispatch_status`/看板/`REPORT.md`，内存计数、插件重载清零），并把“只统计派发分支、子代理另计”写进看板与报告；但这是**数量可见性，不是对话内容可见、也不是硬上限**——子代理对话不进汇总（汇总只看该分支 `result.json`），硬并发要压在模型/宿主机层（并限制分支自开子代理）。审批 pending 只在本进程有活等待者且未超时时阻塞 reconcile；超时/重载遗留无等待者的 pending 会被 sweep 并取消对应分支（见审批桥，0.7.2）。
+- 没有队列手术与审批门（v1）；审批桥已实现（见上）。`maxWorkers` 只数派发分支：分支里用 `team: on`/`subagent` 再开的子代理、以及你直接点进分支打字唤醒的回合不占名额；对正在 `running` 的分支用 `queue` 续话跨回合也不单独计一轮。**0.7.0 起**实时展示活跃/累计子代理（`dispatch_status`/看板/`REPORT.md`，内存计数、插件重载清零），并把“只统计派发分支、子代理另计”写进看板与报告；但这是**数量可见性，不是对话内容可见、也不是硬上限**——子代理对话不进汇总（汇总只看该分支 `result.json`），硬并发要压在模型/宿主机层（并限制分支自开子代理）。审批 pending 只在本进程有活等待者且未超时时阻塞 reconcile；**正常超时只让等待中的审批请求返回 cancelled（不强行 cancel 分支，分支随宿主后续 turn/end 收敛）；重载/重启遗留的无等待者 pending 才由 sweep 先结算 cancelled 再异步 cancel**（见审批桥，0.7.2/0.7.4）。
 - 分支与主对话共享工作目录，靠任务包里的可写范围 + 保留路径自律；`cwd` 是整次调用的单个参数且必须在本会话目录内，要给不同目录只能分多次 `dispatch_spawn`。`write_scopes` 是**派发前预检 + 事后冲突清单**，不阻止分支运行时写 scope 外文件（靠沙箱/审批兜底）。
 - 合并是**手工**的：`dispatch_collect` 给每支的实测 diff（文件、增删行）与冲突清单，主对话据此落地代码；**不做自动 merge，也没有 worktree/隔离**（worktree 隔离是后续大版本候选，当前 0.x 明确不支持）。并行越多，合并与冲突收尾的人工负担越高——建议把并行度压在互不重叠的模块级任务上，并在 `REPORT.md` 的「口径与边界」里先看清共享写风险。
 - `team: off` 只是不给分支开 Agent Teams，**并不移除宿主自带的 `subagent` 工具**：分支技术上仍能开子代理，且这些子代理不占 `maxWorkers` 名额、扇出没有总量上限。0.7.0 起 `team: off` 的任务包会明确要求分支**不要自开子代理**（指令约束，不是硬拦截），并对其做可见计数；要压并发，靠 `maxWorkers` + 别给 `team: on` + 在分支任务里限制它开子代理，而不是这个开关。`team: on` / `inherit` 时不设任何子代理数量建议——我们的目标用户不该为了省 token 牺牲并行效率；需要限流请在模型/宿主机层设。
@@ -183,7 +195,7 @@ config:
 
 ## 安全边界（v0）
 
-- **批次有归属**：只有发起它的会话能 status / send / cancel / collect / archive，别的会话拿到 id 也拒绝。
+- **批次有归属**：只有发起它的会话能 status / wait / send / cancel / collect / archive，别的会话拿到 id 也拒绝。
 - **目录必须在本会话目录内**：`cwd` 不落在会话目录之内一律拒绝。沙箱边界跟着 cwd 走，这条比权限收窄更关键。
 - **分支不能再派发**：深度固定为 1，防止会话洪水。
 - **可写范围重叠在派发前就拒绝**，不留给事后检测。

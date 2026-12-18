@@ -2,7 +2,7 @@
  * 贪心的包工头 — 侧边栏「贪心包工头任务看板」（Client 半，单文件，无构建）
  *
  * 挂载：`sidebar.panellist` 图标「贪心包工头任务看板」（id = dispatch-board）打开 `main` 槽（key = dispatch-board）里的 Workbench；
- * 数据：只读 GET `api/dispatch-board.data`（宿主 index.js 注册的路由读取状态文件并探测会话是否还在）。
+ * 数据：只读 GET `/api/dispatch-board.data`（宿主 index.js 注册的路由读取状态文件并探测会话是否还在）。
  */
 window.__ModuleLoader__.load({
   id: '@ouyangqiusheng/dsh-dispatch',

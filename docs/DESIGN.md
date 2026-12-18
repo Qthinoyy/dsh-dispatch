@@ -80,7 +80,7 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 
 ### 归属、深度与目录（v0 安全底线）
 
-- **归属**：批次记录 `ownerSessionId`。只有发起会话能 status/send/cancel/collect/archive；其他会话拿到 id 也一律拒绝。这不是多用户隔离，而是“被注入的会话不能操纵你正在监督的批次”。
+- **归属**：批次记录 `ownerSessionId`。只有发起会话能 status/wait/send/cancel/collect/archive；其他会话拿到 id 也一律拒绝。这不是多用户隔离，而是“被注入的会话不能操纵你正在监督的批次”。
 - **深度**：分支自己不能再派发（`maxDepth = 1`），否则扇出层数与费用不可控。
 - **分支内的 Agent Teams**：`team: off | inherit | on`（默认 off）。这是给分支开“它自己的子代理”，不是再派一个主对话，所以不违反 `maxDepth`；实现是 `sessionController.resolveAgent` 拿到活 Agent 后 `agentTeams.setEnabled(agent, true)`，失败不阻塞派发，只在返回值里标 `team: unavailable|failed`。注意它会把单批的最大并发从 N 支放大到 N × 每支子代理数，默认关就是为这个。**可见性与语义（0.7.0 / 0.7.1）**：子代理的**数量**可见（活跃/累计，0.7.0 起；内存计数、插件重载清零；`maxWorkers` 仍只数派发分支），但**对话内容不可见、不进汇总**（汇总只看该分支 `result.json`）。`team: off` 的任务包要求分支不要自开子代理（指令约束，不是硬拦截，宿主 `subagent` 工具仍在）；`team: on`，或 `inherit` 且调用者当前已开启 Team 时，任务包鼓励分支按需自由拆分并行子代理提速，不设数量建议或上限（0.7.1 已取消“建议每支 ≤2”）。
 - **目录**：`cwd` 必须落在发起会话的目录之内，且必须已存在。否则任何一个会话都能让分支去 `C:\Users\...` 或 `C:\Windows` 级别的地方写文件——沙箱边界跟着 cwd 走，这一条比权限收窄更关键。
@@ -130,6 +130,13 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 - **L1 可见性文案**：`POLICY` 与 DETAIL 等不再写“子代理完全不可见”的过期说法；改为**数量可见**（活跃/累计在 `dispatch_status` / 看板 / `REPORT.md`，0.7.0 起；内存计数、重载清零）、**对话内容不可见、不进汇总**（只读分支 `result.json`），并写清 `team: off` 不自开子代理、`on` / `inherit`（调用者已开）鼓励按需自由拆分且不设数量建议（0.7.1 已取消 ≤2）。
 - **L5 先目录后 state**：`dispatch_spawn` 先创建批次目录再写 state；`mkdir` 失败直接报错，不留下孤儿 `running` 批次。
 - **L7 错误分类**：补 `max_tokens` / `max tokens` 变体（→ `输出超限（max-tokens）`）与 `context deadline exceeded`（→ `连接/请求超时`）；仍是启发式。
+- **0.7.4 卫生版（既列低优先项 L2/L3/L4/L6/L9 + 0.7.3 审计新观察）**：
+  - `countRows(rows)` 抽出为唯一计数函数，`buildReport` / `dispatch_collect.counts` / `REPORT.md`「结果统计」/ `notifySettled` 回流摘要共用同一 status/verdict/held 规则；`notifySettled` 改为逐支 `readRow` 后 `countRows`，不再自算旧 tally；`runtime-downgrade` 文案改为“运行时未正常结束（hung/unknown/stalled/aborted/blocked）、仍在运行或结果已过时”；`needs-approval+done` 仍按结果文件计 done（明确为已知低优先语义，未改计数）。
+  - 超时：`approvalTimeoutSeconds()` 有限化夹取 **0.05–604800 秒**（非法/0/NaN/Infinity→900）；`approvalTimeoutMs()` 取整；提示文案按实际值（<1 秒显示毫秒）。
+  - `cards.record` 用 `Promise.resolve(...).catch(() => {})` 吞异步拒绝（同步 throw 仍 try/catch）；sweep 遇顶层 `approvals` 非 plain object（数组/null/字符串）写回 `{}`；`boardData.pendingList` 仅认 plain object；`result.open` 计数用 `openItemsOf`。
+  - L4：`sendChains` 按 sessionId 串行化 prompt；`startBranchTask` 重开 drain 先把本批 `pendingSends` 一次性入链再 `Promise.all`；`dispatch_send` 直投也走同一链，故 drain 中新消息排在已入链消息之后。
+  - L6：`dispatch_send` running 路径快照 `status/summarySent/summaryAttempts/startedAt`，prompt 失败时还原；`dispatch_cancel` 在 cancel 失败时还原批次摘要字段。
+  - 测试：`verify-resilience` 103→115（K4 approvals 数组归一、K5 看板字符串 open、L4 FIFO 顺序、L6 失败回滚、lossless-JSON 输出卫生）；总计 **422**。L2（仅裁已决）、L3（单实例、无跨进程锁）、L9（约 600 活跃才清理、内存计数）保留并写入 README/DETAIL 限制。
 - **L8 报告口径**：`status==='failed'` 单独计入 `counts.failed`，逐支标题为「失败（运行时；自评：…）」（不再写“按部分完成计”），`runtime-downgrade` 只统计非 failed 的 hung/unknown/stalled/aborted/blocked + done/partial（及 still-running/stale）并计入 `counts.partial`；`REPORT.md` 新增「## 结果统计」节；`dispatch_collect` 摘要新增「失败 N」且 JSON 返回 `counts`（含 `failed`）；逐支「遗留」同时支持字符串与字符串数组 `open`。
 - **L10 看板路由范围**：`GET /api/dispatch-board.data` 走宿主 owner 鉴权（非 owner 401/403），但对 owner 全局只读可见所有批次的标题/目标/摘要/审批原因，不是跨会话机密（全局看板设计例外）；写操作仍按批次归属。
 
