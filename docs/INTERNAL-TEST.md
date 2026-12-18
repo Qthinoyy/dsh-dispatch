@@ -1,18 +1,18 @@
-# 「贪心的包工头」内部测试说明（v0.7.0）
+# 「贪心的包工头」内部测试说明（v0.7.1）
 
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
 包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `^0.3.0-rc.1`（实测运行版本 `0.3.0-rc.3`）
-上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.0`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`、Release `v0.7.0`（tgz + SHA256SUMS）；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.1`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`、Release `v0.7.1`（tgz + SHA256SUMS）；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
 
 ## 安装
 
 ```powershell
 # 推荐：从 npm 安装（发布未满 24h 时带版本号）
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.0
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.1
 
 # 或从 Release / tgz 资产安装
-dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.0.tgz
+dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.1.tgz
 ```
 
 装完在插件页确认「贪心的包工头」已启用（`application: applied`），或把包名加入该 profile 的 `dsh.profile.bundles`，重启 profile 或让插件管理器热加载。**装好后刷新一次页面**以加载 `client.js` 的新看板名称、状态修正与审批卡片 body。
@@ -55,7 +55,7 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 | 贪心包工头任务看板（侧边栏） | 图标/标题均为「贪心包工头任务看板」。进行中批次排最前、其余倒序（默认展示最多 8 个，可展开/收起）；顶部：并发上限、单批上限（16）、运行/排队（仅存活会话）、进行中批次、待审批数；分支行：状态徽标、结果判定+摘要、依赖、权限/Team、待审批（工具 + `ap-…`）、失败原因+分类、Token（入/缓存读/缓存写/出）、会话尾号。每 4 秒刷新（后台标签暂停） |
 | 看板状态归一化 | 旧版本记录（无 `state`）→ 徽标“历史/已结束” + 旧版本记录，**不显示运行中**；会话已被删的旧批次 → 批次 `orphaned`/`legacy-orphaned`，默认**隐藏**，底部「显示已删除/历史批次 (N)」（N 为 orphaned ∪ legacy）才显示，并标「会话已删除」。删除一个正在跑的分支会话（且不是 pending 审批）→ 约 5–10 秒（连续两次 `session/not-found`，间隔 ≥3 秒）收敛为 failed（`会话不存在/已删除`），依赖者取消，看板不再计运行。仅 `state()` 瞬时超时/报错**不会**判 failed（≥6 次/≥20 秒才记 `状态读取失败`）。冷会话（host 重启/卸载后 `active:false`）按本轮 `turn/end` 收敛：completed→done；无本轮 `turn/end`→failed（`会话中断/已卸载`），绝不谎报完成；等按钮审批的分支不被 reconcile 结算 |
 | 失败诊断 | 各类 `turn/end`：error（如 `Connect Timeout` → `连接/请求超时`；429 → `限流（429）`；context → `上下文超限`）、`max-tokens` → **failed** + `输出超限（max-tokens）`、`aborted` → aborted、`blocked` → blocked；`forked`/未知 → failed。`dispatch_status` 分支含 `error`/`error_kind`；`dispatch_collect` failed 缺口带 `[分类] 原因`；`REPORT.md` 带原因；`max-tokens` 的依赖者被取消 |
-| 子代理可见性与资源口径（0.7.0） | `maxWorkers` 只数派发分支。分支内自开子代理（`subagent` 工具，即使 `team:off` 仍存在）通过宿主 `agent/created`/`agent/disposed` 统计：`dispatch_status`/`dispatch_collect` 返回 `agents: {active, seen, by_branch}` 与每支 `subagents_active`/`subagents_seen`；看板顶部显示「子代理(活跃/累计)（不占名额）」、分支行有计数；`REPORT.md` 与文本看板同样显示。嵌套子代理（父为子代理）归到同一分支。子代理 dispose 后活跃减、累计保留；插件重载计数清零。`team:off` 分支任务包明确写“不要自开子代理”；`team:on` 允许并提示建议每支 ≤2。**这是可见性不是硬上限** |
+| 子代理可见性与资源口径（0.7.0） | `maxWorkers` 只数派发分支。分支内自开子代理（`subagent` 工具，即使 `team:off` 仍存在）通过宿主 `agent/created`/`agent/disposed` 统计：`dispatch_status`/`dispatch_collect` 返回 `agents: {active, seen, by_branch}` 与每支 `subagents_active`/`subagents_seen`；看板顶部显示「子代理(活跃/累计)（不占名额）」、分支行有计数；`REPORT.md` 与文本看板同样显示。嵌套子代理（父为子代理）归到同一分支。子代理 dispose 后活跃减、累计保留；插件重载计数清零。`team:off` 分支任务包明确写“不要自开子代理”；`team:on` / `inherit`（调用者开启时）任务包鼓励按任务需要自由拆分子代理提速，不设数量建议/上限（0.7.1 已去掉“建议每支 ≤2”），仅提示不占名额、不进汇总。**这是可见性不是硬上限** |
 | 事件窗口与截断披露（0.7.0） | 配置 `eventWindowMessages`（默认 60，可配 20–300）：调大后 `dispatch_status`/`dispatch_collect` 的 `window.messages` 等于设置值，`REPORT.md` 标题与口径节显示对应数字。把 fake `events.hasMore` 置真：`dispatch_status.window.truncated`、分支 `window_truncated`、`dispatch_collect.window.truncated` 为 true，`collect.summary` 追加「事件窗口（最近 N 条消息）已截断：bX…」，`REPORT.md` 出现「本次窗口已截断：b1」「可能漏计」 |
 | 口径与边界（0.7.0） | `dispatch_collect` 写出的 `REPORT.md` 固定含「## 口径与边界」：失败分类为关键词启发式；Token/人工介入只覆盖最近 N 条窗口（截断点名）；maxWorkers 不计子代理并给观测计数；共享工作目录/无 worktree/不自动合并，write_scopes 只做预检与事后冲突；开关不是安全边界。文件仍含实测 diff 与冲突清单 |
 | Token 用量 | 分支有模型调用后：`dispatch_status` 的 `tokens`（逐支与合计，含 `input`/`cacheRead`/`cacheWrite`/`output`/`total`/`steps`）非零；`dispatch_collect` 的 `tokens` 与 summary 尾部「Token 输入 …（缓存 …+写 …）/ 输出 … / 合计 …」；`REPORT.md`「## Token 用量」逐支+合计，缓存写非零时显示，**分项之和=合计**；看板逐支显示。只统计最近 60 条消息窗口的 `assistant/message.usage`，不是账单 |

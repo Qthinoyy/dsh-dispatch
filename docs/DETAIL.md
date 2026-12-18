@@ -60,7 +60,7 @@
 ### 口径与边界（0.7.0）
 
 - **事件窗口可配**：`eventWindowMessages` 默认 60（夹取 20–300），作用于 `readRow` 的事件读取与看板 `branchTokens`；读取结果的 `hasMore` 写入每支 `window_truncated` 与顶层 `window.truncated`。窗口越大越不易漏计 Token/人工介入，但更慢、占用更多上下文。`dispatch_collect` 摘要与 `REPORT.md` 会在截断时点名分支，说明更早内容可能漏计。
-- **子代理可见**：`maxWorkers` 只数派发分支。插件订阅 `agent/created`、`agent/disposed`，把 `origin=subagent`（或 `delegationDepth>0`）的 agent 按 `session.header.parentSession` 沿链归属到分支（含嵌套）；内存统计活跃/累计，插件重载清零。`dispatch_status`/`dispatch_wait`/`dispatch_collect` 顶层 `agents` + 每支 `subagents_active`/`subagents_seen`；`dispatch_collect` 的 `REPORT.md` 与看板同样展示；顶部汇总显示「子代理(活跃/累计)（不占名额）」。它只让资源账可见，**不能硬限流**；硬并发请压在模型/宿主机层。`team: off` 的任务包明确要求分支不要自开子代理（指令，不是硬拦截）；`team: on` 允许并提示建议每支 ≤2。
+- **子代理可见**：`maxWorkers` 只数派发分支。插件订阅 `agent/created`、`agent/disposed`，把 `origin=subagent`（或 `delegationDepth>0`）的 agent 按 `session.header.parentSession` 沿链归属到分支（含嵌套）；内存统计活跃/累计，插件重载清零。`dispatch_status`/`dispatch_wait`/`dispatch_collect` 顶层 `agents` + 每支 `subagents_active`/`subagents_seen`；`dispatch_collect` 的 `REPORT.md` 与看板同样展示；顶部汇总显示「子代理(活跃/累计)（不占名额）」。它只让资源账可见，**不能硬限流**；硬并发请压在模型/宿主机层。`team: off` 的任务包明确要求分支不要自开子代理（指令，不是硬拦截）；`team: on` / `inherit`（调用者开启时）鼓励按任务需要自由拆分并行子代理来提速——不设数量建议或上限（目标用户不应为省 token 牺牲并行效率），仅提示子代理不占名额、不进汇总、收尾以 result.json 为准。
 - **判定口径在报告里明说**：`REPORT.md` 新增「口径与边界」——失败分类是关键词启发式；Token/人工介入/过时只看窗口且截断时点名；`maxWorkers` 不计子代理；共享工作目录、无 worktree、不自动合并、`write_scopes` 只做预检与事后冲突；开关不是安全边界。
 - **合并与收尾仍是手工**：`dispatch_collect` 提供每支实测 diff（`workspaceChanges.summary`）、自报文件并集与写冲突清单；共享工作目录没有隔离/worktree，分支改动直接落在工作区。并行规模大时合并负担在发起方；建议按互不重叠模块拆任务，并在 `REPORT.md` 的冲突/口径节核对后再收尾。
 - **开关不是安全边界**：`/dispatch on|off` 状态在状态文件里，模型可改；真正的边界是会话权限预设、沙箱、审批桥、写范围/保留路径预检与目录 containment。

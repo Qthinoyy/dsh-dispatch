@@ -380,7 +380,7 @@ const payloadOn = buildTaskPayload({
   dispatchId: 'd1', branch: 'b1', total: 2, goal: 'g', writeScopes: ['src/a'], reportPath: 'r', team: 'on',
 })
 ok('team off asks branches not to spawn subagents', payloadOff.includes('未启用 Team') && payloadOff.includes('不要调用 `subagent`'))
-ok('team on allows subagents but warns they are not counted', payloadOn.includes('不占') && payloadOn.includes('maxWorkers 只数派发分支') && payloadOn.includes('建议每支 ≤2'))
+ok('team on encourages subagents for speed without a numeric cap', payloadOn.includes('自由拆分并行子代理来提速') && payloadOn.includes('不占') && payloadOn.includes('maxWorkers 只数派发分支') && !payloadOn.includes('≤2') && !payloadOn.includes('少量使用') && !payloadOn.includes('建议每支'))
 
 const boundaryRow = {
   branch: 'b1', title: 'A', goal: 'g', status: 'done', reportPath: 'r',
