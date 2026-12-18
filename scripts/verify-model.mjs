@@ -253,6 +253,36 @@ const withOpen = buildReport({
 })
 ok('open items are listed', withOpen.markdown.includes('等真实环境验证')
   && withOpen.followUps.branches === 1 && withOpen.followUps.items === 2)
+const withOpenSection = withOpen.markdown.split('## 遗留事项')[0]
+ok('array open items render in the per-branch section as 遗留', withOpenSection.includes('- 遗留：等真实环境验证；b4 的同源模板问题'))
+ok('array open items remain in the 遗留事项 summary', withOpen.markdown.split('## 遗留事项')[1].includes('  - 等真实环境验证'))
+
+const withStringOpen = buildReport({
+  dispatch,
+  rows: [{
+    branch: 'b1', title: 'A', goal: 'g', status: 'idle', reportPath: 'r',
+    result: { status: 'done', summary: 'ok', files: [], open: '需要等真实环境验证' },
+  }],
+})
+const stringOpenParts = withStringOpen.markdown.split('## 遗留事项')
+ok('string open renders in the per-branch section as a 遗留 line', stringOpenParts[0].includes('- 遗留：需要等真实环境验证'))
+ok('string open remains in the 遗留事项 summary', stringOpenParts[1].includes('  - 需要等真实环境验证'))
+ok('string open is counted as one follow-up item', withStringOpen.followUps.branches === 1 && withStringOpen.followUps.items === 1)
+
+const blankOpen = buildReport({
+  dispatch,
+  rows: [
+    {
+      branch: 'b1', title: 'A', goal: 'g', status: 'idle', reportPath: 'r',
+      result: { status: 'done', summary: 'ok', files: [], open: '   ' },
+    },
+    {
+      branch: 'b2', title: 'B', goal: 'g', status: 'idle', reportPath: 'r',
+      result: { status: 'done', summary: 'ok', files: [], open: ['', '  '] },
+    },
+  ],
+})
+ok('blank string/array open values render no 遗留 line or summary', !blankOpen.markdown.includes('- 遗留：') && blankOpen.followUps.branches === 0 && blankOpen.followUps.items === 0)
 
 const downgraded = buildReport({
   dispatch,
@@ -261,8 +291,33 @@ const downgraded = buildReport({
     result: { status: 'done', target: 'unchanged', summary: 'ok', files: [] },
   }],
 })
-ok('done + runtime failure is downgraded', downgraded.markdown.includes('按部分完成计'))
-ok('downgrade is a gap', downgraded.gaps.some(gap => gap.kind === 'runtime-downgrade' || gap.kind === 'failed'))
+ok('failed status labels the branch as failed, not done/partial', downgraded.markdown.includes('失败（运行时；自评：完成）') && !downgraded.markdown.includes('完成（运行时'))
+ok('failed status yields a failed gap and is excluded from partial downgrade', downgraded.gaps.some(gap => gap.kind === 'failed') && !downgraded.gaps.some(gap => gap.kind === 'runtime-downgrade'))
+ok('failed branch with a done self-report counts in failed, not partial or done', downgraded.counts.failed === 1 && downgraded.counts.partial === 0 && downgraded.counts.done === 0)
+
+const failedOnly = buildReport({
+  dispatch,
+  rows: [{
+    branch: 'b1', title: 'A', goal: 'g', status: 'failed', reportPath: 'r',
+    error: 'E42: boom', errorKind: 'tool',
+  }],
+})
+const failedBucketKeys = ['done', 'partial', 'blocked', 'changed', 'aborted', 'missing', 'invalid', 'failed', 'queued', 'cancelled']
+ok('a lone failed branch is counted in failed, not missing', failedOnly.counts.failed === 1 && failedOnly.counts.missing === 0)
+ok('failed bucket leaves every other counts bucket at zero', failedBucketKeys.every(key => (key === 'failed' ? failedOnly.counts[key] === 1 : failedOnly.counts[key] === 0)) && Object.keys(failedOnly.counts).length === failedBucketKeys.length)
+ok('a lone failed branch still yields a failed gap and failed runtime status', failedOnly.gaps.some(gap => gap.kind === 'failed') && failedOnly.markdown.includes('运行时状态：failed'))
+
+const mixedCounts = buildReport({
+  dispatch,
+  rows: [
+    { branch: 'b1', status: 'idle', reportPath: 'r', result: { status: 'done', summary: 'ok', files: [] } },
+    { branch: 'b2', status: 'failed', reportPath: 'r', result: { status: 'done', summary: 'ok', files: [] } },
+    { branch: 'b3', status: 'queued', reportPath: 'r' },
+    { branch: 'b4', status: 'cancelled', reportPath: 'r', cancelReason: 'user' },
+    { branch: 'b5', status: 'failed', reportPath: 'r' },
+  ],
+})
+ok('mixed report keeps queued/cancelled/runtimeBad accounting alongside failed', mixedCounts.counts.done === 1 && mixedCounts.counts.failed === 2 && mixedCounts.counts.queued === 1 && mixedCounts.counts.cancelled === 1 && mixedCounts.counts.missing === 0 && mixedCounts.counts.partial === 0)
 
 const withMeasure = buildReport({
   dispatch,
@@ -371,6 +426,8 @@ const abortedWithDoneResult = buildReport({
   }],
 })
 ok('aborted branch with a self-reported done result counts partial', abortedWithDoneResult.counts.partial === 1 && abortedWithDoneResult.counts.done === 0 && abortedWithDoneResult.gaps.some(gap => gap.kind === 'runtime-downgrade'))
+ok('non-failed runtime-bad + done keeps the partial-downgrade label', abortedWithDoneResult.markdown.includes('完成（运行时未正常结束，按部分完成计）'))
+ok('report carries a result statistics section including failed count', failedOnly.markdown.includes('## 结果统计') && failedOnly.markdown.includes('失败 1'))
 
 /* 0.7.0: team guidance, accounting visibility, event-window disclosure, boundary caveats */
 const payloadOff = buildTaskPayload({

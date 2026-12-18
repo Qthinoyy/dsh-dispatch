@@ -23,7 +23,6 @@ import {
   classifyResult,
   foldBranch,
   line,
-  md,
   newDispatchId,
   requestId,
   sumTokens,
@@ -189,6 +188,20 @@ export function apply(ctx, config = {}) {
   // Look services up at the point of use: a plugin composed earlier may already
   // be active while these optional services are still registering.
   const service = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined)
+  // Tool outputs are validated as lossless JSON by the host: never emit
+  // undefined, NaN or Infinity from a return object.
+  const finiteNumber = (value) => {
+    const number = Number(value)
+    return Number.isFinite(number) ? number : 0
+  }
+  const outputTokens = (tokens) => tokens === undefined || tokens === null ? undefined : {
+    input: finiteNumber(tokens.input),
+    cacheRead: finiteNumber(tokens.cacheRead),
+    cacheWrite: finiteNumber(tokens.cacheWrite),
+    output: finiteNumber(tokens.output),
+    total: finiteNumber(tokens.total),
+    steps: finiteNumber(tokens.steps),
+  }
 
   /* ------------------------------------------------- subagent accounting */
   // maxWorkers caps dispatched branches only. A branch may still spawn its own
@@ -277,8 +290,8 @@ export function apply(ctx, config = {}) {
   /** Bucket one runtime failure message into a cause the user can act on. */
   const classifyError = (message) => {
     const text = String(message || '')
-    if (/max-tokens|output token limit/i.test(text)) return '输出超限（max-tokens）'
-    if (/Connect Timeout|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT|timed out|TIMEOUT/i.test(text)) return '连接/请求超时'
+    if (/max[_\-\s]?tokens?|output token limit/i.test(text)) return '输出超限（max-tokens）'
+    if (/Connect Timeout|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT|timed out|TIMEOUT|context deadline exceeded|deadline exceeded/i.test(text)) return '连接/请求超时'
     if (/\b429\b|rate.?limit|too many requests/i.test(text)) return '限流（429）'
     if (/context|maximum.*tokens|too many tokens|context length|token limit/i.test(text)) return '上下文超限'
     if (/\b401\b|\b403\b|unauthori[sz]ed|api.?key|authentication/i.test(text)) return '鉴权失败'
@@ -386,7 +399,7 @@ export function apply(ctx, config = {}) {
     if (!entry.sessionId || entry.state === 'queued') {
       const status = entry.state === 'queued' ? 'queued' : (entry.outcome === 'cancelled' ? 'cancelled' : (entry.outcome === 'failed' ? 'failed' : 'queued'))
       return {
-        branch: entry.branch,
+        branch: entry.branch || '',
         title: entry.title,
         sessionId: entry.sessionId,
         goal: entry.goal,
@@ -464,7 +477,7 @@ export function apply(ctx, config = {}) {
     }
     const sub = branchSubagents(dispatch.id, entry.branch, subagentSummary())
     return Object.assign({
-      branch: entry.branch,
+      branch: entry.branch || '',
       title: entry.title,
       sessionId: entry.sessionId,
       goal: entry.goal,
@@ -744,6 +757,7 @@ export function apply(ctx, config = {}) {
   const RECONCILE_GRACE_MS = Math.max(50, RECONCILE_AGE_MS)
 
   async function doPump() {
+    await sweepStaleApprovals()
     const reconcile = []
     const now = Date.now()
     for (const dispatch of Object.values(readState().dispatches)) {
@@ -762,7 +776,14 @@ export function apply(ctx, config = {}) {
       const entry = live && Array.isArray(live.branches) ? live.branches.find(b => b.branch === item.branch) : undefined
       return entry !== undefined && entry.state === 'running' && entry.startedAt === item.startedAt && entry.sessionId === item.sessionId
     }
-    const approvalPending = (item) => Object.values(readState().approvals || {}).some(a => a && a.decision === undefined && a.sessionId === item.sessionId)
+    // Only a pending approval that this process is actually waiting on (and that has
+    // not exceeded approvalTimeoutSeconds) may block reconcile. Records left over
+    // from a previous plugin load have no live waiter and are swept at pump start.
+    const approvalPending = (item) => {
+      const now = Date.now()
+      return Object.values(readState().approvals || {}).some(a => a && typeof a === 'object' && !Array.isArray(a) && a.decision === undefined && a.sessionId === item.sessionId
+        && pendingApprovals.has(a.id) && !approvalExpired(a, now))
+    }
     const trackFailure = (key, item, error, kind) => {
       const seen = reconcileState.get(key)
       const next = seen !== undefined && seen.startedAt === item.startedAt && seen.kind === kind
@@ -949,6 +970,64 @@ export function apply(ctx, config = {}) {
   /* ---------------------------------------------------- approval bridge */
 
   const pendingApprovals = new Map()
+  const approvalTimeoutMs = () => Math.max(0.05, Number(cfg.approvalTimeoutSeconds) || 900) * 1000
+  const approvalExpired = (record, now = Date.now()) => now - (Number(record && record.createdAt) || 0) > approvalTimeoutMs()
+  const runningBranchOfApproval = (record) => {
+    if (!record || typeof record.sessionId !== 'string' || record.sessionId.length === 0) return undefined
+    const live = readState().dispatches[record.dispatchId]
+    const entry = live && Array.isArray(live.branches) ? live.branches.find(b => b.branch === record.branch) : undefined
+    return entry !== undefined && entry.state === 'running' && entry.sessionId === record.sessionId ? entry : undefined
+  }
+  /**
+   * Retire a pending approval whose waiter is gone or whose branch is no longer
+   * running: record the decision so it never blocks reconcile again, resolve any
+   * stale waiter, and release the branch slot. Settle BEFORE cancelling: the
+   * host's cancel emits turn/end (aborted), which would otherwise race this
+   * decision and settle the branch as aborted/failed. The cancel itself is
+   * fire-and-forget so a slow or hung cancel can never block pump/spawn.
+   */
+  const abandonApproval = async (approvalId, record, decision) => {
+    markApproval(approvalId, decision)
+    const waiter = pendingApprovals.get(approvalId)
+    if (waiter !== undefined) {
+      pendingApprovals.delete(approvalId)
+      waiter.done('cancelled')
+    }
+    const entry = runningBranchOfApproval(record)
+    if (entry === undefined) return
+    settleBranch(record.dispatchId, record.branch, 'cancelled', '审批请求已失效（超时/插件重载）', '审批已失效')
+    try {
+      if (typeof ctx.sessionController.cancel === 'function') {
+        void Promise.resolve(ctx.sessionController.cancel({ sessionId: record.sessionId })).catch(() => {})
+      }
+    } catch {
+      // Best-effort only: the slot is already free after settleBranch above.
+    }
+  }
+  /**
+   * Reconcile persisted approvals with in-memory waiters at the start of every pump:
+   * - a live waiter past approvalTimeoutSeconds is finished as a normal timeout;
+   * - a record with no live waiter (left over from a plugin reload) or whose branch is
+   *   no longer running is abandoned, settling the branch so its maxWorkers slot frees.
+   */
+  const sweepStaleApprovals = async () => {
+    const approvals = readState().approvals
+    if (approvals === null || approvals === undefined || typeof approvals !== 'object' || Array.isArray(approvals)) return
+    const now = Date.now()
+    for (const [approvalId, record] of Object.entries(approvals)) {
+      if (record === null || record === undefined || typeof record !== 'object' || Array.isArray(record)) continue
+      if (record.decision !== undefined) continue
+      const expired = approvalExpired(record, now)
+      const hasWaiter = pendingApprovals.has(approvalId)
+      if (hasWaiter && expired) {
+        finishApproval(approvalId, 'timeout', 'cancelled')
+        continue
+      }
+      const branchLive = runningBranchOfApproval(record) !== undefined
+      if (hasWaiter && branchLive) continue
+      await abandonApproval(approvalId, record, expired ? 'timeout' : 'expired')
+    }
+  }
   /**
    * Best-effort Windows Toast when a branch asks for approval, through the same
    * `notify` tool the foreman plugin uses (desktop-kit). Never blocks or fails
@@ -1029,38 +1108,78 @@ export function apply(ctx, config = {}) {
     },
   }
 
-  const actionCards = service('actionCards')
-  if (actionCards !== undefined && typeof actionCards.register === 'function') {
-    ctx.effect(() => actionCards.register({
-      action: APPROVAL_ACTION,
-      details: approvalDetailsSchema,
-      verbs: { allow: {}, reject: {} },
-      openPhases: [],
-      async act(agent, proposal, verb) {
+  // Registration is deferred: actionCards is an optional service and may still be
+  // registering when this plugin applies. When the host exposes `inject`, wait for
+  // the service, register inside the scoped effect, and record through that same
+  // instance; otherwise fall back to the synchronous service lookup.
+  const registerApprovalAction = (cards, scope) => {
+    if (cards === undefined || cards === null || typeof cards.register !== 'function') return
+    const register = () => {
+      try {
+        return cards.register({
+          action: APPROVAL_ACTION,
+          details: approvalDetailsSchema,
+          verbs: { allow: {}, reject: {} },
+          openPhases: [],
+          async act(agent, proposal, verb) {
         const approvalId = proposal && proposal.details ? proposal.details.approvalId : undefined
         if (typeof approvalId !== 'string') return { status: 'refused', reason: 'unavailable' }
         if (verb !== 'allow' && verb !== 'reject') return { status: 'refused', reason: 'unavailable' }
         const record = (readState().approvals || {})[approvalId]
-        if (record === undefined) return { status: 'refused', reason: 'unavailable' }
+        if (record === undefined || record === null || typeof record !== 'object' || Array.isArray(record)) {
+          return { status: 'refused', reason: 'unavailable' }
+        }
         if (record.ownerSessionId !== agent.id) return { status: 'refused', reason: 'not-owner' }
         let phase
         if (record.decision !== undefined) phase = record.decision
         else if (!pendingApprovals.has(approvalId)) {
-          markApproval(approvalId, 'expired')
-          phase = 'expired'
+          const expired = approvalExpired(record)
+          const decision = expired ? 'timeout' : 'expired'
+          await abandonApproval(approvalId, record, decision)
+          const retired = (readState().approvals || {})[approvalId]
+          phase = retired !== undefined && retired.decision !== undefined ? retired.decision : decision
+        } else if (approvalExpired(record) || runningBranchOfApproval(record) === undefined) {
+          // A card click after the branch ended / was deleted, or a live waiter
+          // whose timeout timer has not fired yet, must never grant allowed-once.
+          const decision = approvalExpired(record) ? 'timeout' : 'expired'
+          await abandonApproval(approvalId, record, decision)
+          const retired = (readState().approvals || {})[approvalId]
+          phase = retired !== undefined && retired !== null && retired.decision !== undefined ? retired.decision : decision
         } else {
           phase = verb === 'allow' ? 'allowed-once' : 'rejected'
           finishApproval(approvalId, phase, phase)
         }
         const decision = { cardId: proposal.cardId, action: APPROVAL_ACTION, phase, data: { approvalId } }
         try {
-          actionCards.record(agent, decision)
+          cards.record(agent, decision)
         } catch {
           // The card state is still reported in the result; recording only updates the chat card.
         }
         return { status: 'settled', decision }
-      },
-    }))
+          },
+        })
+      } catch {
+        // Registration is best-effort: a broken actionCards service must never
+        // abort plugin apply (and with it the approval bridge / tools).
+        return undefined
+      }
+    }
+    try {
+      if (scope !== undefined && scope !== null && typeof scope.effect === 'function') scope.effect(register)
+      else register()
+    } catch {
+      // Same as above for the surrounding scope effect.
+    }
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['actionCards'], (scoped) => {
+      const cards = scoped !== undefined && scoped !== null && scoped.actionCards !== undefined
+        ? scoped.actionCards
+        : (scoped !== undefined && scoped !== null && typeof scoped.get === 'function' ? scoped.get('actionCards') : undefined)
+      registerApprovalAction(cards, scoped)
+    })
+  } else {
+    registerApprovalAction(service('actionCards'), ctx)
   }
 
   if (cfg.approvalBridge !== false) {
@@ -1466,6 +1585,9 @@ export function apply(ctx, config = {}) {
 
       // Record the whole batch as queued before starting anything: a crash mid-start
       // leaves a visible, resumable batch instead of invisible half-created branches.
+      // Create the batch directory first: if mkdir fails, throw without writing a
+      // running/queued batch that archive could never prune.
+      fs.mkdirSync(root, { recursive: true })
       mutateState((state) => {
         state.dispatches[dispatchId] = {
           id: dispatchId,
@@ -1498,7 +1620,6 @@ export function apply(ctx, config = {}) {
           }),
         }
       })
-      fs.mkdirSync(root, { recursive: true })
 
       // Start runnable branches up to maxWorkers; the rest wait in the queue.
       await pump()
@@ -1508,16 +1629,16 @@ export function apply(ctx, config = {}) {
         dispatch_id: dispatchId,
         root,
         branches: record.branches.map((entry) => ({
-          branch: entry.branch,
+          branch: entry.branch || '',
           session_id: entry.sessionId || '',
-          title: entry.title,
-          result_path: entry.reportPath,
+          title: entry.title || '',
+          result_path: entry.reportPath || '',
           team: entry.team || '',
           permission: entry.permission || '',
           state: entry.state === 'settled'
             ? (entry.outcome === 'failed' ? 'failed' : entry.outcome === 'cancelled' ? 'cancelled' : 'settled')
             : (entry.state || 'queued'),
-          depends_on: Array.isArray(entry.dependsOn) ? entry.dependsOn : [],
+          depends_on: Array.isArray(entry.dependsOn) ? entry.dependsOn.map(String) : [],
         })),
       }
     },
@@ -1555,12 +1676,12 @@ export function apply(ctx, config = {}) {
       const rows = []
       for (const entry of entries) rows.push(await readRow(dispatch, entry, exec.signal))
       const tokens = rows.reduce((sum, row) => {
-        const t = row.tokens
+        const t = outputTokens(row.tokens)
         if (!t) return sum
         return {
           input: sum.input + t.input,
           cacheRead: sum.cacheRead + t.cacheRead,
-          cacheWrite: sum.cacheWrite + (t.cacheWrite || 0),
+          cacheWrite: sum.cacheWrite + t.cacheWrite,
           output: sum.output + t.output,
           total: sum.total + t.total,
           steps: sum.steps + t.steps,
@@ -1568,29 +1689,29 @@ export function apply(ctx, config = {}) {
       }, { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, steps: 0 })
       const agentsSummary = subagentSummary()
       return {
-        dispatch_id: dispatch.id,
+        dispatch_id: dispatch.id || '',
         board: buildBoard(rows, agentsSummary),
-        tokens,
+        tokens: outputTokens(tokens),
         agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
         window: { messages: cfg.eventWindowMessages, truncated: rows.some(row => row.windowTruncated === true) },
         branches: rows.map(row => ({
-          branch: row.branch,
-          status: row.status,
-          turn: row.turn,
-          step: row.step,
-          last: row.lastTool || row.lastAssistant,
-          files: row.files,
-          session_id: row.sessionId,
+          branch: row.branch || '',
+          status: row.status || '',
+          turn: finiteNumber(row.turn),
+          step: finiteNumber(row.step),
+          last: String(row.lastTool || row.lastAssistant || ''),
+          files: finiteNumber(row.files),
+          session_id: row.sessionId || '',
           intervened: row.intervened === true,
           stale: row.stale === true,
-          depends_on: Array.isArray(row.dependsOn) ? row.dependsOn : [],
+          depends_on: Array.isArray(row.dependsOn) ? row.dependsOn.map(String) : [],
           outcome: row.outcome || '',
           error: row.error || '',
           error_kind: row.errorKind || '',
-          subagents_active: Number(row.subagentsActive) || 0,
-          subagents_seen: Number(row.subagentsSeen) || 0,
+          subagents_active: finiteNumber(row.subagentsActive),
+          subagents_seen: finiteNumber(row.subagentsSeen),
           window_truncated: row.windowTruncated === true,
-          ...(row.tokens ? { tokens: row.tokens } : {}),
+          ...(row.tokens ? { tokens: outputTokens(row.tokens) } : {}),
         })),
       }
     },
@@ -1659,7 +1780,7 @@ export function apply(ctx, config = {}) {
       for (const entry of dispatch.branches) rows.push(await readRow(dispatch, entry, exec.signal))
       const agentsSummary = subagentSummary()
       return {
-        dispatch_id: dispatch.id,
+        dispatch_id: dispatch.id || '',
         settled,
         timed_out: !settled,
         summary: `${rows.length} 支：${rows.map(row => `${row.branch} ${row.status}${row.outcome ? `/${row.outcome}` : ''}`).join('，')}`,
@@ -1667,20 +1788,20 @@ export function apply(ctx, config = {}) {
         agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
         window: { messages: cfg.eventWindowMessages, truncated: rows.some(row => row.windowTruncated === true) },
         branches: rows.map(row => ({
-          branch: row.branch,
-          status: row.status,
-          turn: row.turn,
-          step: row.step,
-          last: row.lastTool || row.lastAssistant,
-          files: row.files,
-          session_id: row.sessionId,
+          branch: row.branch || '',
+          status: row.status || '',
+          turn: finiteNumber(row.turn),
+          step: finiteNumber(row.step),
+          last: String(row.lastTool || row.lastAssistant || ''),
+          files: finiteNumber(row.files),
+          session_id: row.sessionId || '',
           error: row.error || '',
           error_kind: row.errorKind || '',
           outcome: row.outcome || '',
-          subagents_active: Number(row.subagentsActive) || 0,
-          subagents_seen: Number(row.subagentsSeen) || 0,
+          subagents_active: finiteNumber(row.subagentsActive),
+          subagents_seen: finiteNumber(row.subagentsSeen),
           window_truncated: row.windowTruncated === true,
-          ...(row.tokens ? { tokens: row.tokens } : {}),
+          ...(row.tokens ? { tokens: outputTokens(row.tokens) } : {}),
         })),
       }
     },
@@ -1852,6 +1973,7 @@ export function apply(ctx, config = {}) {
         tokens: { type: 'object', required: true, additionalProperties: true, properties: {} },
         agents: { type: 'object', required: true, additionalProperties: true, properties: {} },
         window: { type: 'object', required: true, additionalProperties: true, properties: {} },
+        counts: { type: 'object', required: true, additionalProperties: true, properties: {} },
       },
     }),
     async execute(args, exec) {
@@ -1919,9 +2041,9 @@ export function apply(ctx, config = {}) {
       const caveatText = truncatedBranches.length > 0
         ? `；注意：事件窗口（最近 ${cfg.eventWindowMessages} 条消息）已截断：${truncatedBranches.join('、')}，更早的 Token/人工介入可能漏计`
         : ''
-      const summary = `${rows.length} 支：完成 ${counts.done}，部分 ${counts.partial}，阻塞 ${counts.blocked}，改向 ${counts.changed}，中止 ${counts.aborted}，无结果 ${counts.missing}，不合格 ${counts.invalid}，排队 ${counts.queued}，取消 ${counts.cancelled}；缺口 ${report.gaps.length}，写冲突 ${report.conflicts.length}，遗留 ${report.followUps.items} 条（${report.followUps.branches} 支）${tokenText}${caveatText}`
+      const summary = `${rows.length} 支：完成 ${counts.done}，部分 ${counts.partial}，阻塞 ${counts.blocked}，改向 ${counts.changed}，中止 ${counts.aborted}，无结果 ${counts.missing}，不合格 ${counts.invalid}，排队 ${counts.queued}，取消 ${counts.cancelled}，失败 ${counts.failed ?? 0}；缺口 ${report.gaps.length}，写冲突 ${report.conflicts.length}，遗留 ${report.followUps.items} 条（${report.followUps.branches} 支）${tokenText}${caveatText}`
       return {
-        dispatch_id: dispatch.id,
+        dispatch_id: dispatch.id || '',
         report_path: write ? reportPath : '',
         written: write,
         ...(reason === undefined ? {} : { reason }),
@@ -1929,9 +2051,10 @@ export function apply(ctx, config = {}) {
         gaps: report.gaps,
         conflicts: report.conflicts,
         summary,
-        tokens: report.tokens,
+        tokens: outputTokens(report.tokens) || { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, steps: 0 },
         agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
         window: { messages: cfg.eventWindowMessages, truncated: truncatedBranches.length > 0 },
+        counts: Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, finiteNumber(value)])),
       }
     },
   })))
@@ -2041,7 +2164,7 @@ export function apply(ctx, config = {}) {
   const boardData = async () => {
     const state = readState()
     const agentsSummary = subagentSummary()
-    const pendingList = Object.values(state.approvals || {}).filter(item => item && item.decision === undefined)
+    const pendingList = Object.values(state.approvals || {}).filter(item => item && typeof item === 'object' && !Array.isArray(item) && item.decision === undefined)
     const raw = Object.values(state.dispatches)
       .filter(item => item && Array.isArray(item.branches))
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))

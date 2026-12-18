@@ -1,6 +1,6 @@
 {
   "name": "@ouyangqiusheng/dsh-dispatch",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Greedy foreman: queue a task batch across independent top-level conversations with depends_on, inherited permissions, an approval bridge, failure diagnostics, token stats, wait, and a sidebar board.",
   "type": "module",
   "license": "MIT",

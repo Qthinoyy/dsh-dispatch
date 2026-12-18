@@ -1,5 +1,21 @@
 # 更新记录
 
+## 0.7.2
+
+> 独立多对话派发批次 `d-0b2fc7b01eb2`（5 支，全部 `team: "on"`，b1/b2/b3 并行、b4 依赖 b1+b2 补测试、b5 依赖前四支做独立红军 QA + 4 个子代理）修复 0.7.1 审计的 M1/M2/L1/L5/L7/L8/L10，并合入 QA 发现的 4 个重要边界修正。
+
+- **M1 审批生命周期与重载清理**：`approvalPending` 只认本进程活等待者且未超时；`doPump` 开头 `sweepStaleApprovals()`：活 waiter 超时 → `finishApproval('timeout','cancelled')`；无等待者（重载/重启遗留）或分支已非 running → 标 `expired`/`timeout`、**先结算分支 `cancelled`（释放 `maxWorkers`、依赖者 `dependency_cancelled`）再 fire-and-forget best-effort cancel**（避免宿主 cancel 触发 `turn/end(aborted)` 改写结果；cancel 挂起/失败不阻塞 pump/spawn）。`act`：正常超时之外，已结算/已删除分支上的旧卡也走 abandon（`expired`/`timeout`），不再放行 `allowed-once`；`approvals[id]=null`/数组等坏记录 refused；board pending 过滤畸形记录。
+- **M2 actionCards 延迟注册**：改为 `ctx.inject(['actionCards'], scoped => scoped.effect(() => cards.register(...)))`（无 inject 时保留 `service()` 回退）；`cards.register`/`record` 抛错均 try/catch 兜底；真实宿主源码核对 Cordis inject/effect 与 actionCards 语义一致。
+- **L1**：`POLICY` 与 DETAIL 去掉“子代理看不见”旧说法，统一为“数量可见（活跃/累计）、对话内容不可见、不进汇总”，并写清 team off/inherit/on 语义与 0.7.1 取消 ≤2 建议。
+- **L5**：`dispatch_spawn` 先 `mkdirSync(root)` 再写 state；`mkdir` 失败直接抛错且不落任何批次（新增自动化回归：`.dsh-dispatch` 为普通文件 → 无孤儿 batch）。
+- **L7**：`classifyError` 覆盖 `max_tokens`/`max tokens` 变体（→ 输出超限（max-tokens）），并将 `context deadline exceeded`/`deadline exceeded` 归为 连接/请求超时（排在 context 前）；仍是启发式。
+- **L8 报告口径**：`counts` 新增 `failed` 桶，`status==='failed'` 只计 failed、逐支标题「失败（运行时；…）」、不再写“按部分完成计”；`runtime-downgrade` 只统计非 failed 的 hung/unknown/stalled/aborted/blocked(+done/partial) 与 still-running/stale；逐支「遗留」用 `openItemsOf` 支持字符串/数组 `open`；`REPORT.md` 新增「## 结果统计」节；`dispatch_collect` 摘要加「失败 N」并返回 `counts`；移除恒真 `if (gaps.length===0)` 包裹。
+- **L10**：移除未使用 `md` 导入；README/DETAIL/DESIGN 补充看板只读路由经宿主 owner 鉴权（非 owner 401/403）但对 owner 全局可见（非跨会话机密），并明确正常超时/失败计数/并发口径等边界。
+- **真实宿主输出修复（派发时发现）**：`dispatch_status`/`dispatch_wait` 的 `session_id` 在 queued 分支为 undefined，触发宿主 lossless-JSON 校验拒绝；输出全面有限化（`finiteNumber`/`outputTokens`/`|| ''`/条件展开），并清理可能 undefined/NaN/Infinity 的字段；`agent_branches` 输出清洗有自动化检查。
+- **测试**：`verify-model` 112→114（failed 标签/统计节/字符串 open/桶不变量）；`verify-bridge` 47（M2 真实 `ctx.inject` 延迟注册、disposer、无重复注册、旧点击路径）；`verify-resilience` 89→101（活审批保护、重载遗留 sweep 释放槽位、cancel→turn/end 竞态、挂起 cancel 不阻塞 spawn、已结算分支旧卡 expired、null 记录 refused、L7 max_tokens/context deadline E2E、L8 失败计数、L5 mkdir 失败无孤儿）；`verify-host` 85、`smoke` 10 不变；合计 **408** 全过（QA 另做变异/稳定性/独立对抗：30 变异 12 killed、30 逃逸测试缺口已记录为后续加固，不阻塞本版；稳定性 resilience×5/bridge×3/model×3 全过）。
+- **文档**：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 同步 0.7.2 行为、测试计数 408、版本号与 npm/Release/tgz 链接；`dist/贪心的包工头-内部测试说明.md` 同步。
+- **发布**：npm `@ouyangqiusheng/dsh-dispatch@0.7.2`、GitHub Release `v0.7.2`、市场 PR #24236 的条目 tarball 指向 v0.7.2；QA 报告见 `_reviews/qa-0.7.2.md`（工作区，不随包）。
+
 ## 0.7.1
 
 - **取消子代理数量建议**：`team: on` / `team: inherit`（调用者已开）的任务包不再写“请少量使用（建议每支 ≤2 个）”——目标用户不应为了省 token 牺牲并行效率。新提示：“本批已启用 Team / 子代理：可以按任务需要自由拆分并行子代理来提速（不占派发并发名额，maxWorkers 只数派发分支）；子代理不进本批汇总，收尾仍以你的 result.json 为准。”

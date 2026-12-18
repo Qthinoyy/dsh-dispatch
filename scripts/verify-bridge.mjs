@@ -27,6 +27,8 @@ const listenerOptions = new Map()
 const calls = { prompts: [], created: [] }
 const kinds = new Map()
 const recorded = []
+const injectCalls = []
+const disposers = []
 const fakeActionCards = {
   register(kind) { kinds.set(kind.action, kind); return () => kinds.delete(kind.action) },
   record(agent, decision) { recorded.push({ agentId: agent.id, decision }); return undefined },
@@ -86,8 +88,11 @@ const ctx = {
   get(name) {
     if (name === 'permissionPresets') return fakePermissions
     if (name === 'sandboxPolicy') return { defaultMode: 'workspace-write', resolve() { return { mode: 'workspace-write' } } }
-    if (name === 'actionCards') return fakeActionCards
     return undefined
+  },
+  inject(services, callback) {
+    injectCalls.push({ services: services.slice(), callback })
+    return () => {}
   },
   on(event, listener, options) {
     const list = listeners.get(event) ?? []
@@ -106,6 +111,19 @@ const statePath = path.join(home, 'storages', 'dsh-dispatch', 'state.json')
 const saved = () => JSON.parse(fs.readFileSync(statePath, 'utf8'))
 let checked = 0
 const ok = (label, condition) => { assert.ok(condition, label); checked += 1 }
+
+/* actionCards may still be registering when the plugin applies: registration is deferred through ctx.inject. */
+ok('apply does not register dispatch-approval before ctx.inject resolves', injectCalls.length === 1
+  && Array.isArray(injectCalls[0].services) && injectCalls[0].services.length === 1 && injectCalls[0].services[0] === 'actionCards'
+  && kinds.size === 0 && recorded.length === 0)
+const scoped = {
+  actionCards: fakeActionCards,
+  effect(fn) { const dispose = fn(); disposers.push(dispose); return dispose },
+  get(name) { return name === 'actionCards' ? fakeActionCards : undefined },
+}
+injectCalls[0].callback(scoped)
+ok('inject callback registers dispatch-approval inside the scoped effect', kinds.has('dispatch-approval')
+  && disposers.length === 1 && typeof disposers[0] === 'function' && recorded.length === 0)
 
 ok('model-facing dispatch_approve tool is gone', tool('dispatch_approve') === undefined)
 ok('dispatch-approval action-card kind is registered', kinds.has('dispatch-approval'))
@@ -243,6 +261,7 @@ ok('policy injected in dispatch mode explains the bridge and not to forbid escal
   const text = section.text({ agent: owner })
   return text.includes('审批请求会回到本对话') && text.includes('action-card') && text.includes('不要') && text.includes('允许一次 / 拒绝')
 })())
+ok('scoped effect disposer unregisters the dispatch-approval kind', (disposers[0](), kinds.has('dispatch-approval') === false))
 
 console.log(`verify-bridge: ${checked} checks passed`)
 clearInterval(keepAlive)

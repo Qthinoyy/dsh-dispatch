@@ -39,6 +39,13 @@ const deletedSessions = new Set()
 const coldSessions = new Set()
 const transientSessions = new Map()
 const eventsHasMore = new Set()
+const cancelCalls = []
+let cancelBehavior = null
+const actionKinds = new Map()
+const fakeActionCards = {
+  register(kind) { actionKinds.set(kind.action, kind); return () => actionKinds.delete(kind.action) },
+  record() {},
+}
 const branchEvents = new Map()
 const presetOf = new Map([['sess-A', 'danger-full-access']])
 
@@ -81,7 +88,11 @@ const ctx = {
       return { records: branchEvents.get(address.sessionId) || [], hasMore: eventsHasMore.has(address.sessionId), cursor: 0 }
     },
     async resolveAgent(sessionId) { ensureSession(sessionId); return { agent: { id: sessionId, session: { id: sessionId } } } },
-    async cancel() { return { accepted: true } },
+    async cancel({ sessionId }) {
+      cancelCalls.push(sessionId)
+      if (cancelBehavior !== null) await cancelBehavior(sessionId)
+      return { accepted: true }
+    },
   },
   workspaceRegistry: { async archiveSession(id) { calls.archived.push(id) }, async resolveByPath() { return { id: 'ws-1', path: work } } },
   workingDirectory: { get() { return work } },
@@ -89,6 +100,7 @@ const ctx = {
   get(name) {
     if (name === 'permissionPresets') return fakePermissions
     if (name === 'sandboxPolicy') return { defaultMode: 'danger-full-access', resolve() { return { mode: 'danger-full-access' } } }
+    if (name === 'actionCards') return fakeActionCards
     return undefined
   },
   connection: { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } },
@@ -156,6 +168,7 @@ ok('collect reports token total including cacheWrite', collectA.tokens.total ===
 ok('collect failed gap carries the classified cause', collectA.gaps.some(g => g.branch === 'b2' && g.kind === 'failed' && g.detail.includes('[连接/请求超时]') && g.detail.includes('Connect Timeout Error')))
 const reportA = fs.readFileSync(collectA.report_path, 'utf8')
 ok('REPORT.md has a token section (with cacheWrite) and failure cause', reportA.includes('## Token 用量') && reportA.includes('合计 4150') && reportA.includes('缓存写 150') && reportA.includes('总计 4800') && reportA.includes('连接/请求超时') && reportA.includes('Token：输入 2000（缓存读 1600，缓存写 150）/ 输出 400'))
+ok('L8: collect summary reports the failed branch count as 失败 1', collectA.summary.includes('失败 1'))
 
 /* ---------- B. deleted session is reconciled instead of ghost-running ---------- */
 const b = await tool('dispatch_spawn').execute({ tasks: [{ title: 'B1', goal: '做 B1', write_scopes: ['b1.txt'] }, { title: 'B2', goal: '做 B2', write_scopes: ['b2.txt'], depends_on: [0] }] }, exec())
@@ -285,28 +298,88 @@ ok('its dependent is cancelled, not started', branchOf(idF, 'b2').state === 'set
 turnEnd(sE2, 'completed')
 await sleep(40)
 
-/* pending button-card approval + cold-looking state must not be settled underneath the bridge */
+/* ---------- G. approval lifecycle: live waiters are protected, leftover pending records are swept and free their slots ---------- */
+const approvalListener = (listeners.get('approval/request') || [])[0]?.listener
+ok('G: approval/request listener is available for live-approval checks', typeof approvalListener === 'function')
+
+/* G1. a live approval with an abortable waiter must not be swept or reconciled away while its branch looks cold */
 const g = await tool('dispatch_spawn').execute({ tasks: [{ title: 'G1', goal: '做 G1', write_scopes: ['g1.txt'] }] }, exec())
 const idG = g.dispatch_id
 const sG = g.branches[0].session_id
-const stG = saved()
-stG.approvals = stG.approvals || {}
-stG.approvals['ap-coldpend1'] = { id: 'ap-coldpend1', dispatchId: idG, branch: 'b1', sessionId: sG, ownerSessionId: 'sess-A', toolName: 'ops_bash', reason: 'x', createdAt: Date.now() }
-fs.writeFileSync(statePath, JSON.stringify(stG, null, 2))
 coldSessions.add(sG)
-await sleep(40)
+branchEvents.set(sG, [{ type: 'event', event: { type: 'tool/call', time: Date.now(), data: { name: 'ops_bash' } } }])
+const gAbort = new AbortController()
+const gPending = approvalListener({ agent: { id: sG }, toolName: 'ops_bash', reason: '需要写工作区外的文件', signal: gAbort.signal }, async () => 'unavailable')
+await sleep(30)
+const liveApproval = Object.values(saved().approvals || {}).find(item => item.sessionId === sG && item.decision === undefined)
+ok('G1: live approval request is recorded as pending for the branch', liveApproval !== undefined && liveApproval.dispatchId === idG && liveApproval.branch === 'b1')
+await sleep(30)
 await triggerPump()
 await sleep(80)
 await triggerPump()
 await sleep(60)
-ok('branch waiting for a button-card approval is not settled by reconcile', branchOf(idG, 'b1').state === 'running' && !branchOf(idG, 'b1').outcome)
-ok('pending approval record is left untouched', saved().approvals['ap-coldpend1'] !== undefined && saved().approvals['ap-coldpend1'].decision === undefined)
-const stG2 = saved()
-delete stG2.approvals['ap-coldpend1']
-fs.writeFileSync(statePath, JSON.stringify(stG2, null, 2))
+ok('G1: a live approval protects its running branch from reconcile and from sweep even while the session looks cold', branchOf(idG, 'b1').state === 'running' && !branchOf(idG, 'b1').outcome)
+ok('G1: live pending approval record is left pending by sweep', saved().approvals[liveApproval.id] !== undefined
+  && saved().approvals[liveApproval.id].decision === undefined)
+/* once the session is reachable again, status reports the branch as running while its approval is still pending */
 coldSessions.delete(sG)
+const statusG1 = await tool('dispatch_status').execute({ dispatch_id: idG }, exec())
+ok('G1: status reports the approval-waiting branch as running and the pending record stays pending', statusG1.branches[0].status === 'running'
+  && statusG1.branches[0].outcome === '' && saved().approvals[liveApproval.id].decision === undefined)
+gAbort.abort()
+ok('G1: aborting the live approval resolves the waiting request as cancelled', await gPending === 'cancelled')
+ok('G1: aborted approval is cleaned up as cancelled in state', saved().approvals[liveApproval.id] !== undefined
+  && saved().approvals[liveApproval.id].decision === 'cancelled')
+/* settle the batch normally so the slot is free for the leftover/relaunch scenario */
 turnEnd(sG, 'completed')
-await sleep(40)
+await sleep(50)
+ok('G1: branch settles normally after its approval waiter went away', branchOf(idG, 'b1').state === 'settled' && branchOf(idG, 'b1').outcome === 'done')
+
+/* G2. reloaded plugin: pending approval records with no in-process waiter are swept, the running branches are cancelled and their slots freed */
+const g2 = await tool('dispatch_spawn').execute({ tasks: [
+  { title: 'G2a', goal: '做 G2a', write_scopes: ['g2a.txt'] },
+  { title: 'G2b', goal: '做 G2b', write_scopes: ['g2b.txt'] },
+] }, exec())
+const idG2 = g2.dispatch_id
+const sG2a = g2.branches[0].session_id
+const sG2b = g2.branches[1].session_id
+ok('G2: two running branches fill maxWorkers 2 before the leftover approvals are introduced', g2.branches.every(item => item.state === 'running'))
+coldSessions.add(sG2a)
+coldSessions.add(sG2b)
+const stG2 = saved()
+stG2.approvals = stG2.approvals || {}
+const g2Now = Date.now()
+stG2.approvals['ap-leftoverfresh1'] = { id: 'ap-leftoverfresh1', dispatchId: idG2, branch: 'b1', sessionId: sG2a, ownerSessionId: 'sess-A', toolName: 'ops_bash', reason: '重载遗留（未超时）', createdAt: g2Now }
+stG2.approvals['ap-leftoverold01'] = { id: 'ap-leftoverold01', dispatchId: idG2, branch: 'b2', sessionId: sG2b, ownerSessionId: 'sess-A', toolName: 'ops_bash', reason: '重载遗留（已超时）', createdAt: g2Now - 2 * 60 * 60 * 1000 }
+fs.writeFileSync(statePath, JSON.stringify(stG2, null, 2))
+await triggerPump()
+ok('G2: fresh leftover pending approval is marked expired', saved().approvals['ap-leftoverfresh1'] !== undefined && saved().approvals['ap-leftoverfresh1'].decision === 'expired')
+ok('G2: timed-out leftover pending approval is marked timeout', saved().approvals['ap-leftoverold01'] !== undefined && saved().approvals['ap-leftoverold01'].decision === 'timeout')
+ok('G2: leftover pending approval branches settle cancelled with an approval-invalid cause', (() => {
+  const b1 = branchOf(idG2, 'b1')
+  const b2 = branchOf(idG2, 'b2')
+  return b1.state === 'settled' && b1.outcome === 'cancelled' && b1.errorKind === '审批已失效' && b1.error.includes('审批请求已失效')
+    && b2.state === 'settled' && b2.outcome === 'cancelled' && b2.errorKind === '审批已失效' && b2.error.includes('审批请求已失效')
+})())
+const statusG2 = await tool('dispatch_status').execute({ dispatch_id: idG2 }, exec())
+ok('G2: status exposes the cancelled branches and the approval-invalid cause', statusG2.branches.every(item => item.status === 'cancelled' && item.outcome === 'cancelled' && item.error_kind === '审批已失效'))
+const resG2 = await routes.get('/api/dispatch-board.data').fetch({ url: '/api/dispatch-board.data' })
+const boardG2 = await resG2.json()
+const boardG2Batch = boardG2.dispatches.find(d => d.id === idG2)
+ok('G2: board keeps no pending approvals or approval badges after the sweep', boardG2.approvals.length === 0 && boardG2Batch.pendingApprovals === 0 && boardG2Batch.branches.every(item => item.approval === null))
+ok('G2: board no longer counts the swept branches as running', boardG2.totals.running === 0 && boardG2Batch.counts.running === 0 && boardG2Batch.branches.every(item => item.state === 'settled'))
+/* the pool is free again: a brand-new branch must start immediately, proving the swept branches released their maxWorkers slots */
+const probe = await tool('dispatch_spawn').execute({ tasks: [{ title: 'G2-probe', goal: '做 G2 probe', write_scopes: ['g2probe.txt'] }] }, exec())
+const idProbe = probe.dispatch_id
+const sProbe = probe.branches[0].session_id
+ok('G2: a new branch starts right after sweep, so swept branches no longer occupy maxWorkers slots', probe.branches[0].state === 'running' && branchOf(idProbe, 'b1').state === 'running')
+branchEvents.set(sProbe, [{ type: 'event', event: { type: 'tool/call', time: Date.now(), data: { name: 'ops_bash' } } }])
+const statusProbe = await tool('dispatch_status').execute({ dispatch_id: idProbe }, exec())
+ok('G2: status reports the probe branch running', statusProbe.branches[0].status === 'running')
+coldSessions.delete(sG2a)
+coldSessions.delete(sG2b)
+turnEnd(sProbe, 'completed')
+await sleep(50)
 
 /* transient state() errors (ETIMEDOUT) are not session/not-found: never fail the branch; recover */
 const h = await tool('dispatch_spawn').execute({ tasks: [{ title: 'H1', goal: '做 H1', write_scopes: ['h1.txt'] }] }, exec())
@@ -341,6 +414,32 @@ const statusI = await tool('dispatch_status').execute({ dispatch_id: idI }, exec
 ok('status exposes the max-tokens cause', statusI.branches[0].status === 'failed' && statusI.branches[0].error_kind === '输出超限（max-tokens）')
 const collectI = await tool('dispatch_collect').execute({ dispatch_id: idI }, exec())
 ok('collect gap carries the max-tokens cause', collectI.gaps.some(gap => gap.branch === 'b1' && gap.kind === 'failed' && gap.detail.includes('[输出超限（max-tokens）]')))
+ok('L8: collect summary counts the max-tokens failure as 失败 1 and its cancelled dependent', collectI.summary.includes('失败 1') && collectI.summary.includes('取消 1'))
+
+/* ---------- L7. heuristic failure classification: max_tokens (underscore) and context deadline exceeded ---------- */
+const l7 = await tool('dispatch_spawn').execute({ tasks: [
+  { title: 'L7a', goal: '做 L7a', write_scopes: ['l7a.txt'] },
+  { title: 'L7b', goal: '做 L7b', write_scopes: ['l7b.txt'] },
+] }, exec())
+const idL7 = l7.dispatch_id
+const sL7a = l7.branches[0].session_id
+const sL7b = l7.branches[1].session_id
+ok('L7: both branches start for the classification checks', l7.branches.every(item => item.state === 'running'))
+turnEnd(sL7a, 'error', { code: 'E1', message: 'max_tokens reached while generating the final answer' })
+turnEnd(sL7b, 'error', { code: 'E2', message: 'upstream request failed: context deadline exceeded' })
+await sleep(70)
+const bL7a = branchOf(idL7, 'b1')
+const bL7b = branchOf(idL7, 'b2')
+ok('L7: error message with max_tokens (underscore) is classified as 输出超限（max-tokens）', bL7a.state === 'settled' && bL7a.outcome === 'failed' && bL7a.errorKind === '输出超限（max-tokens）' && bL7a.error.includes('max_tokens'))
+ok('L7: error message with context deadline exceeded is classified as 连接/请求超时', bL7b.state === 'settled' && bL7b.outcome === 'failed' && bL7b.errorKind === '连接/请求超时' && bL7b.error.includes('context deadline exceeded'))
+const statusL7 = await tool('dispatch_status').execute({ dispatch_id: idL7 }, exec())
+ok('L7: status reports both classified error_kind values', statusL7.branches[0].error_kind === '输出超限（max-tokens）' && statusL7.branches[1].error_kind === '连接/请求超时' && statusL7.branches.every(item => item.status === 'failed'))
+const collectL7 = await tool('dispatch_collect').execute({ dispatch_id: idL7 }, exec())
+ok('L7: collect gaps carry both classifications in their details', collectL7.gaps.some(gap => gap.branch === 'b1' && gap.kind === 'failed' && gap.detail.includes('[输出超限（max-tokens）]') && gap.detail.includes('max_tokens'))
+  && collectL7.gaps.some(gap => gap.branch === 'b2' && gap.kind === 'failed' && gap.detail.includes('[连接/请求超时]') && gap.detail.includes('context deadline exceeded')))
+ok('L8: collect summary counts two failed branches as 失败 2', collectL7.summary.includes('失败 2'))
+const reportL7 = fs.readFileSync(collectL7.report_path, 'utf8')
+ok('L7: REPORT.md carries both classified causes', reportL7.includes('输出超限（max-tokens）') && reportL7.includes('连接/请求超时') && reportL7.includes('max_tokens') && reportL7.includes('context deadline exceeded'))
 
 /* ---------- J. subagent accounting, configurable event window & boundary disclosure ---------- */
 const j = await tool('dispatch_spawn').execute({ tasks: [{ title: 'J1', goal: '做 J1', write_scopes: ['j1.txt'] }] }, exec())
@@ -377,6 +476,94 @@ ok('REPORT.md discloses window truncation, subagents and the four boundaries', r
 emitAgent('agent/disposed', { id: 'sub-2' })
 const statusJ5 = await tool('dispatch_status').execute({ dispatch_id: idJ }, exec())
 ok('after all subagents are disposed the branch still remembers how many ran', statusJ5.agents.active === 0 && statusJ5.agents.seen === 2 && statusJ5.branches[0].subagents_active === 0 && statusJ5.branches[0].subagents_seen === 2)
+
+/* ---------- K. M1 race hardening: cancel vs turn/end, hanging cancel, stale card ---------- */
+const approvalKind = actionKinds.get('dispatch-approval')
+ok('K: action card kind is registered through the fallback actionCards service', approvalKind !== undefined && typeof approvalKind.act === 'function')
+const emitApproval = (sessionId, signal) => {
+  const listener = (listeners.get('approval/request') || [])[0]?.listener
+  return listener({ agent: { id: sessionId }, toolName: 'ops_bash', reason: 'race check', signal }, async () => 'unavailable')
+}
+/* K1. host cancel emits turn/end (aborted) synchronously: cancelled must win and the dependent gets dependency_cancelled */
+const k1 = await tool('dispatch_spawn').execute({ tasks: [
+  { title: 'K1a', goal: '做 K1a', write_scopes: ['k1a.txt'] },
+  { title: 'K1b', goal: '做 K1b', write_scopes: ['k1b.txt'], depends_on: [0] },
+] }, exec())
+const idK1 = k1.dispatch_id
+const sK1a = k1.branches[0].session_id
+const stK1 = saved()
+stK1.approvals = stK1.approvals || {}
+stK1.approvals['ap-k1leftover1'] = { id: 'ap-k1leftover1', dispatchId: idK1, branch: 'b1', sessionId: sK1a, ownerSessionId: 'sess-A', toolName: 'ops_bash', reason: 'race', createdAt: Date.now() }
+fs.writeFileSync(statePath, JSON.stringify(stK1, null, 2))
+cancelBehavior = async (sid) => { if (sid === sK1a) turnEnd(sid, 'aborted') }
+await triggerPump()
+await sleep(70)
+cancelBehavior = null
+ok('K1: synchronous turn/end(aborted) during abandon-cancel cannot overwrite cancelled', branchOf(idK1, 'b1').state === 'settled' && branchOf(idK1, 'b1').outcome === 'cancelled' && branchOf(idK1, 'b1').errorKind === '审批已失效')
+ok('K1: dependent of the abandoned approval branch is dependency_cancelled', branchOf(idK1, 'b2').outcome === 'cancelled' && branchOf(idK1, 'b2').cancelReason === 'dependency_cancelled')
+ok('K1: host session cancel was still requested after settling', cancelCalls.includes(sK1a))
+
+/* K2. a hung cancel must not block pump / dispatch_spawn (fire-and-forget cancel) */
+const k2 = await tool('dispatch_spawn').execute({ tasks: [{ title: 'K2a', goal: '做 K2a', write_scopes: ['k2a.txt'] }] }, exec())
+const idK2 = k2.dispatch_id
+const sK2 = k2.branches[0].session_id
+const stK2 = saved()
+stK2.approvals = stK2.approvals || {}
+stK2.approvals['ap-k2leftover1'] = { id: 'ap-k2leftover1', dispatchId: idK2, branch: 'b1', sessionId: sK2, ownerSessionId: 'sess-A', toolName: 'ops_bash', reason: 'hung cancel', createdAt: Date.now() }
+fs.writeFileSync(statePath, JSON.stringify(stK2, null, 2))
+cancelBehavior = () => new Promise(() => {}) // never resolves
+await triggerPump()
+const k2Start = Date.now()
+const k2probe = await tool('dispatch_spawn').execute({ tasks: [{ title: 'K2-probe', goal: '做 K2 probe', write_scopes: ['k2probe.txt'] }] }, exec())
+const k2Elapsed = Date.now() - k2Start
+cancelBehavior = null
+ok('K2: sweep marks the leftover approval branch cancelled before the hung cancel', branchOf(idK2, 'b1').state === 'settled' && branchOf(idK2, 'b1').outcome === 'cancelled')
+ok('K2: dispatch_spawn still returns and starts a fresh branch while cancel hangs', k2probe.branches[0].state === 'running' && branchOf(k2probe.dispatch_id, 'b1').state === 'running' && k2Elapsed < 3000)
+turnEnd(k2probe.branches[0].session_id, 'completed')
+await sleep(40)
+
+/* K3. after the branch has settled, a live waiter's stale card must be expired (never allowed-once) */
+const k3 = await tool('dispatch_spawn').execute({ tasks: [{ title: 'K3a', goal: '做 K3a', write_scopes: ['k3a.txt'] }] }, exec())
+const idK3 = k3.dispatch_id
+const sK3 = k3.branches[0].session_id
+const k3Abort = new AbortController()
+const k3Pending = emitApproval(sK3, k3Abort.signal)
+await sleep(25)
+const k3Record = Object.values(saved().approvals || {}).find(item => item && item.sessionId === sK3 && item.decision === undefined)
+ok('K3: live approval request is pending before the branch settles', k3Record !== undefined)
+turnEnd(sK3, 'completed')
+const k3Click = await approvalKind.act({ id: 'sess-A' }, { cardId: 'msg-card-k3', details: { approvalId: k3Record.id } }, 'allow')
+ok('K3: stale card on an already-settled branch is expired, not allowed-once', k3Click.status === 'settled' && k3Click.decision.phase === 'expired')
+ok('K3: its waiter resolves cancelled, not allowed-once', await k3Pending === 'cancelled')
+ok('K3: settled branch stays done', branchOf(idK3, 'b1').outcome === 'done')
+await sleep(40)
+
+/* K4. malformed approval records must be refused, never throw (null / array) */
+const stK4 = saved()
+stK4.approvals = stK4.approvals || {}
+stK4.approvals['ap-nullrec0001'] = null
+stK4.approvals['ap-arrayrec001'] = []
+fs.writeFileSync(statePath, JSON.stringify(stK4, null, 2))
+const k4click = await approvalKind.act({ id: 'sess-A' }, { cardId: 'msg-card-k4', details: { approvalId: 'ap-nullrec0001' } }, 'allow')
+ok('K4: act refuses a null approval record without throwing', k4click.status === 'refused')
+const stK4b = saved()
+delete stK4b.approvals['ap-nullrec0001']
+delete stK4b.approvals['ap-arrayrec001']
+fs.writeFileSync(statePath, JSON.stringify(stK4b, null, 2))
+
+/* L5. mkdir failure must throw before any state record is written (no orphan running batch) */
+const blockedDir = path.join(work, 'blocked-cwd')
+fs.mkdirSync(blockedDir, { recursive: true })
+fs.writeFileSync(path.join(blockedDir, '.dsh-dispatch'), 'not a directory', 'utf8')
+const beforeL5 = JSON.stringify(Object.keys(saved().dispatches).sort())
+let l5Error = ''
+try {
+  await tool('dispatch_spawn').execute({ cwd: blockedDir, tasks: [{ title: 'L5', goal: '做 L5', write_scopes: ['l5.txt'] }] }, exec())
+} catch (error) {
+  l5Error = String(error && error.message ? error.message : error)
+}
+const afterL5 = JSON.stringify(Object.keys(saved().dispatches).sort())
+ok('L5: mkdir failure throws and leaves no orphan running/queued batch in state', l5Error.length > 0 && beforeL5 === afterL5)
 
 /* cancelling an already finished branch must not reopen its batch or reset its summary flag */
 const cancelSettled = await tool('dispatch_cancel').execute({ dispatch_id: idA, branch: 'b1' }, exec())
