@@ -1,18 +1,18 @@
-# 「贪心的包工头」内部测试说明（v0.7.2）
+# 「贪心的包工头」内部测试说明（v0.7.3）
 
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
 包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `^0.3.0-rc.1`（实测运行版本 `0.3.0-rc.3`）
-上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.2`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`、Release `v0.7.2`（tgz + SHA256SUMS）；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.3`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`、Release `v0.7.3`（tgz + SHA256SUMS）；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
 
 ## 安装
 
 ```powershell
 # 推荐：从 npm 安装（发布未满 24h 时带版本号）
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.2
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.3
 
 # 或从 Release / tgz 资产安装
-dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.2.tgz
+dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.3.tgz
 ```
 
 装完在插件页确认「贪心的包工头」已启用（`application: applied`），或把包名加入该 profile 的 `dsh.profile.bundles`，重启 profile 或让插件管理器热加载。**装好后刷新一次页面**以加载 `client.js` 的新看板名称、状态修正与审批卡片 body。
@@ -65,7 +65,7 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 | 审批超时/失效 | 不点卡片 900 秒后：等待中的审批请求以 `cancelled` 返回、审批记录 `decision=timeout`（**正常超时不强行 cancel 分支**，分支随宿主 `turn/end` 收敛；fail closed）；之后再点卡片显示超时/失效。插件重载/重启遗留的无等待者 pending 会被 sweep 标 `expired`/`timeout`：对应 running 分支**先结算 `cancelled`（释放槽位、依赖者 `dependency_cancelled`）再异步 best-effort cancel**（不阻塞 pump/spawn），旧卡（含已结算/已删除分支）不再放行 `allowed-once`；null/数组坏记录 refused。等按钮卡的分支（活审批）不会被 reconcile 误判 done/failed |
 | 0.7.2 建批顺序（L5） | `dispatch_spawn` 先创建批次目录再写 state；自动化回归：把 `cwd/.dsh-dispatch` 置为普通文件使 `mkdir` 失败 → 工具报错且 state 不出现任何新批次（无 `status: running`、分支全 `queued` 的孤儿批次）；独立 QA 另用 `adv-l5-fixed` 22/22 验证通过，回退旧顺序会失败 |
 | 0.7.2 报告与摘要（L7/L8） | `dispatch_collect` 摘要新增「失败 N」并返回 `counts`；`REPORT.md` 增「## 结果统计」；逐支 failed 标「失败（运行时；…）」只计 `failed`，`hung/unknown/stalled/aborted/blocked` + `done/partial` 才计 `partial` 并记 `runtime-downgrade`（failed 不再写“按部分完成计”）；`verify-model` 覆盖：字符串 open 双处渲染、空白忽略、counts 十桶/混合桶、aborted+done partial 标签、结果统计节 |
-| 0.7.2 M1 竞态/旧卡/阻塞加固（QA 后） | 自动化覆盖：① fake `cancel` 同步 emit `turn/end(aborted)` → 分支仍是 `cancelled`、依赖者 `dependency_cancelled`、cancel 仍被请求；② `cancel` 永不 resolve → `dispatch_spawn` 仍及时返回并启动新分支；③ 分支已 settled 后点旧卡 → phase=`expired`、waiter=`cancelled`、分支保持 done；④ `approvals[id]=null` → `act` refused 不抛错；⑤ 独立 QA 探针复现回退版本会失败（`log-m1-races`、`bridge-cancel-race-probe`、`bridge-deadbranch-probe`） |
+| 0.7.2 M1 竞态/旧卡/阻塞加固（QA 后） | 自动化覆盖：① fake `cancel` 同步 emit `turn/end(aborted)` → 分支仍是 `cancelled`、依赖者 `dependency_cancelled`、cancel 仍被请求；② `cancel` 永不 resolve → `dispatch_spawn` 仍及时返回并启动新分支；③ 分支已 settled 后点旧卡 → phase=`expired`、waiter=`cancelled`、分支保持 done；④ `approvals[id]=null` → `act` refused 不抛错；⑤ 已 `settled/done` 的分支后续会话有晚到活动（fake state=inactive 变 running + 新 tool/call）→ `dispatch_status` 仍 `idle`/done、`dispatch_collect` 无 `still-running` 缺口且 counted done（0.7.3，K5）；⑥ 独立 QA 探针复现回退版本会失败（`log-m1-races`、`bridge-cancel-race-probe`、`bridge-deadbranch-probe`） |
 | 归档 | `dispatch_archive` 把整批分支从侧栏归档；空失败批次会被剪除（state + 目录），仍有排队/运行的批次不允许剪除 |
 
 ## 已知限制（不是 bug）
@@ -84,7 +84,7 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 - 人工介入/过时结果只看分支**最近 60 条 `user/message` + `assistant/message` 对话消息**窗口（系统注入的 runtime-context/time-context/skill-catalog/action-cards 不算介入；工具调用/结果/步骤/回合等事件不计数，但随窗口一起返回并参与判定）；一次插话要滚出窗口得其后又产生约 30 个来回，正常一次任务不会。
 - 分支共享工作目录，靠 `write_scopes` + 保留路径自律（`package.json`、`cordis.patch.yml`、锁文件、`CHANGELOG.md`、`.gitignore` 不能被分支认领）。
 - 开关不是安全边界：模型可写 `~/.dsh`，能自己改状态文件；真正的边界是归属校验、目录 containment、权限只收窄、保留路径/写范围预检、审批桥与 fail-closed 超时。看板只读路由 `GET /api/dispatch-board.data` 走宿主路由层的 **owner 鉴权**（非 owner 请求会被拒 401/403），但对 owner 是全局的：本机 owner 的任意会话页面都能读到所有批次的标题、目标、摘要、审批原因等派发元数据，不是跨会话机密（全局看板的设计例外）；写操作仍按批次归属校验（0.7.2 明确，L10）。
-- 0.7.2 修复口径：审批只在本进程有活等待者且未超时时阻塞 reconcile；正常超时只让等待中的审批请求返回 `cancelled`/`timeout`（不强行 cancel 分支，分支随宿主 `turn/end` 收敛）；重载/重启遗留的无等待者 pending 被 sweep 标 `expired`/`timeout`，对应 running 分支先结算 `cancelled`（释放槽位、依赖者 `dependency_cancelled`）再异步 best-effort cancel（避免 `turn/end(aborted)` 竞态、不阻塞 pump/spawn）；旧卡（含已结算/已删除分支）不再放行 `allowed-once`；M2 延迟注册 + register/record 异常兜底；L5 先 mkdir 后 state（有自动化回归）；L7 分类扩展；L8 failed 单列 + 结果统计 + collect counts + 字符串 open；L10 路由 owner 鉴权说明。独立 QA（b5 + 4 子代理）发现并修复了 4 个重要边界问题；测试 10/114/85/51/47/101 = 408 全过。
+- 0.7.2/0.7.3 修复口径：审批只在本进程有活等待者且未超时时阻塞 reconcile；正常超时只让等待中的审批请求返回 `cancelled`/`timeout`（不强行 cancel 分支，分支随宿主 `turn/end` 收敛）；重载/重启遗留的无等待者 pending 被 sweep 标 `expired`/`timeout`，对应 running 分支先结算 `cancelled`（释放槽位、依赖者 `dependency_cancelled`）再异步 best-effort cancel（避免 `turn/end(aborted)` 竞态、不阻塞 pump/spawn）；旧卡（含已结算/已删除分支）不再放行 `allowed-once`；M2 延迟注册 + register/record 异常兜底；L5 先 mkdir 后 state（有自动化回归）；L7 分类扩展；L8 failed 单列 + 结果统计 + collect counts + 字符串 open；L10 路由 owner 鉴权说明；0.7.3：已 `settled/done` 分支即使会话有晚到活动，status/collect 仍按 `done`/`idle`（durable outcome 优先，不再报 `still-running`/降级 partial）。独立 QA（b5 + 4 子代理）发现并修复了 4 个重要边界问题；测试 10/114/85/51/47/103 = 410 全过。
 
 ## 复跑测试
 
@@ -102,10 +102,10 @@ verify-model: 114 checks passed
 verify-host: 85 checks passed
 verify-queue: 51 checks passed
 verify-bridge: 47 checks passed
-verify-resilience: 101 checks passed
+verify-resilience: 103 checks passed
 ```
 
-合计 **408** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
+合计 **410** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
 
 ## 报问题时请附上
 

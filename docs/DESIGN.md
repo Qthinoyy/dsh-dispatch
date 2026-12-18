@@ -133,6 +133,7 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 - **L8 报告口径**：`status==='failed'` 单独计入 `counts.failed`，逐支标题为「失败（运行时；自评：…）」（不再写“按部分完成计”），`runtime-downgrade` 只统计非 failed 的 hung/unknown/stalled/aborted/blocked + done/partial（及 still-running/stale）并计入 `counts.partial`；`REPORT.md` 新增「## 结果统计」节；`dispatch_collect` 摘要新增「失败 N」且 JSON 返回 `counts`（含 `failed`）；逐支「遗留」同时支持字符串与字符串数组 `open`。
 - **L10 看板路由范围**：`GET /api/dispatch-board.data` 走宿主 owner 鉴权（非 owner 401/403），但对 owner 全局只读可见所有批次的标题/目标/摘要/审批原因，不是跨会话机密（全局看板设计例外）；写操作仍按批次归属。
 
+- **0.7.3 真实宿主验证修正**：真实批次 `d-0b2fc7b01eb2` 收集后，b5 会话因晚到活动再次处于运行态——此时 `entry.state==='settled'` 且 `outcome==='done'`；原 `readRow` 仅在事件窗口读不到/未知时才把 done 归 `idle`，导致 `dispatch_status` 报 `running`、`dispatch_collect` 报 `still-running` 并降级 partial，与看板/durable outcome 不一致。现改为：只要 `entry.state==='settled'` 且 `outcome==='done'`，`effectiveStatus` 一律 `idle`（durable outcome 优先；晚到活动不翻转批次）；新增 `verify-resilience` K5 覆盖 status/collect（model 114 / bridge 47 / resilience 103 = **410** 项）。
 - **QA 后加固（lead 合入，0.7.2）**：独立红军 QA 发现并修复——① `abandonApproval` 改为先 `settleBranch(cancelled)` 再 fire-and-forget cancel（消除宿主 cancel→`turn/end(aborted)` 竞态与 cancel 挂起阻塞 pump/spawn）；② `act` 增加超时/分支存活校验，已结算/已删除分支旧卡不再 `allowed-once`，null/数组坏记录 refused；③ `cards.register` try/catch；④ L8 failed 桶只计 failed、标题「失败（运行时；…）」、`runtime-downgrade` 排除 failed/queued/cancelled、`REPORT.md` 增「## 结果统计」、collect 返回 `counts`；⑤ 补 M1 竞态/挂起 cancel/旧卡/null 记录与 L8 标签/统计测试。
 
 ## 复核修正（0.5.1：4 个独立复核代理后的加固）

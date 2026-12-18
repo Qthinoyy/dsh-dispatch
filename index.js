@@ -473,7 +473,10 @@ export function apply(ctx, config = {}) {
       else if (entry.outcome === 'blocked') effectiveStatus = 'blocked'
       else if (entry.outcome === 'aborted') effectiveStatus = 'aborted'
       else if (entry.outcome === 'interrupted') effectiveStatus = 'aborted'
-      else if (entry.outcome === 'done' && (folded.status === 'unknown' || readError)) effectiveStatus = 'idle'
+      // Durable outcome wins: once the branch settled done, late session activity
+      // (a queued message, a subagent notification, someone typing in the branch)
+      // must not flip status/collect back to running/still-running.
+      else if (entry.outcome === 'done') effectiveStatus = 'idle'
     }
     const sub = branchSubagents(dispatch.id, entry.branch, subagentSummary())
     return Object.assign({

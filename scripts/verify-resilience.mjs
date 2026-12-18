@@ -551,6 +551,22 @@ delete stK4b.approvals['ap-nullrec0001']
 delete stK4b.approvals['ap-arrayrec001']
 fs.writeFileSync(statePath, JSON.stringify(stK4b, null, 2))
 
+/* K5. settled done must stay done/idle even if its session gets late activity afterwards */
+const k5 = await tool('dispatch_spawn').execute({ tasks: [{ title: 'K5a', goal: '做 K5a', write_scopes: ['k5a.txt'] }] }, exec())
+const idK5 = k5.dispatch_id
+const sK5 = k5.branches[0].session_id
+turnEnd(sK5, 'completed')
+await sleep(30)
+const k5Result = path.join(work, '.dsh-dispatch', idK5, 'b1', 'result.json')
+fs.mkdirSync(path.dirname(k5Result), { recursive: true })
+fs.writeFileSync(k5Result, JSON.stringify({ branch: 'b1', status: 'done', target: 'unchanged', summary: 'ok', files: [] }), 'utf8')
+inactiveSessions.delete(sK5) // the session becomes active again after the batch settled
+branchEvents.set(sK5, [{ type: 'event', event: { type: 'tool/call', time: Date.now(), data: { name: 'ops_bash' } } }])
+const statusK5 = await tool('dispatch_status').execute({ dispatch_id: idK5 }, exec())
+ok('K5: settled done branch still reports idle/done when its session has late activity', statusK5.branches[0].status === 'idle' && statusK5.branches[0].outcome === 'done')
+const collectK5 = await tool('dispatch_collect').execute({ dispatch_id: idK5 }, exec())
+ok('K5: collect after settlement has no still-running gap and counts done (not partial)', collectK5.gaps.length === 0 && collectK5.summary.includes('完成 1') && collectK5.summary.includes('部分 0') && collectK5.counts.done === 1 && collectK5.counts.partial === 0)
+
 /* L5. mkdir failure must throw before any state record is written (no orphan running batch) */
 const blockedDir = path.join(work, 'blocked-cwd')
 fs.mkdirSync(blockedDir, { recursive: true })

@@ -105,7 +105,7 @@
 - 触发前提（很重要）：DSH **不会**因为一条普通命令被沙箱拒绝就自动弹审批；只有工具调用显式申请提权时（`ops_bash` 或写文件/编辑类工具带 `sandbox_permissions: "danger-full-access"` / `"workspace-write"` + `justification`，且当前模式更窄）才会调用 `approval.request`。分支任务包已写明：真实被拒且确实必需时可按该工具参数申请一次提权，由桥回传按钮卡片；**如果任务说明或用户明确写了“不要提权/不要绕过”，分支应照做而不申请**（这靠模型遵从说明；代码不做关键词硬拦截。要硬性禁掉审批，把该轮预设置于 `never`——宿主直接拒绝，桥不触发）。
 - 触发条件：分支继承到的审批策略是 `ask`（如 `workspace-write + ask`），且分支调用的工具需要审批（例如越出工作区写入）。继承到 `never` 的分支不会触发——宿主在应答者之前直接判拒。
 - 流程：宿主的审批请求（`approval/request`）被插件接住 → 记录 pending 审批（`state.json` 的 `approvals`）→ 向发起会话投一条含 `approval_id` 的桥消息 → 发起会话的模型按指示在回复末尾附一个 `action-card` 按钮卡片（`action: "dispatch-approval"`）→ 你的对话里渲染出「允许一次 / 拒绝」按钮（桥的监听器用 `prepend: true, global: true` 排在原生 Web 审批应答者之前，仅接管分支会话的请求；其它会话的审批仍在各自对话里弹原生面板） → **你点了按钮**（客户端 `actionCards.act` → 宿主 `dispatch-approval` kind）才生效：分支拿到 `allowed-once`（仅这一次）或 `rejected`。模型没有可调用的审批工具，不能代答。
-- 超时（`approvalTimeoutSeconds` 默认 900 秒）、分支请求 abort → 等待中的审批请求返回 `cancelled`（正常超时记 `decision=timeout`，fail closed；**正常超时不会强行 cancel 分支**，分支随宿主后续 `turn/end` 收敛）。只有发起会话里的卡片能点；过期后再点得到失效状态；非本插件分支的审批请求交还宿主原生应答者。**生命周期与重载（0.7.2，M1）**：只有本插件进程内仍有活等待者且未超时的 pending 审批才阻塞 reconcile；插件重载/宿主重启后遗留的 pending 审批已无等待者，会被 sweep 标为 `expired` / `timeout`——**先把分支结算为 `cancelled`（释放 `maxWorkers`、依赖者 `dependency_cancelled`），再 best-effort 异步 cancel 会话**（先结算后 cancel，避免宿主 cancel 触发的 `turn/end(aborted)` 抢先改写结果；cancel 挂起/失败也不会阻塞 pump/spawn）。已结算/已删除分支上的旧卡点击按 `expired`/`timeout` 处理，不再放行 `allowed-once`；坏数据记录（null/数组等）直接拒绝。
+- 超时（`approvalTimeoutSeconds` 默认 900 秒）、分支请求 abort → 等待中的审批请求返回 `cancelled`（正常超时记 `decision=timeout`，fail closed；**正常超时不会强行 cancel 分支**，分支随宿主后续 `turn/end` 收敛）。只有发起会话里的卡片能点；过期后再点得到失效状态；非本插件分支的审批请求交还宿主原生应答者。**生命周期与重载（0.7.2，M1）**：只有本插件进程内仍有活等待者且未超时的 pending 审批才阻塞 reconcile；插件重载/宿主重启后遗留的 pending 审批已无等待者，会被 sweep 标为 `expired` / `timeout`——**先把分支结算为 `cancelled`（释放 `maxWorkers`、依赖者 `dependency_cancelled`），再 best-effort 异步 cancel 会话**（先结算后 cancel，避免宿主 cancel 触发的 `turn/end(aborted)` 抢先改写结果；cancel 挂起/失败也不会阻塞 pump/spawn）。已结算/已删除分支上的旧卡点击按 `expired`/`timeout` 处理，不再放行 `allowed-once`；坏数据记录（null/数组等）直接拒绝。**0.7.3 补充**：已 `settled/done` 的分支之后即使会话仍有晚到活动（晚到消息、子代理通知或有人点进去续写），`dispatch_status`/`dispatch_collect` 仍按 `done`/`idle` 报告，不再翻回 `running`/`still-running`。
 - 卡片按钮由 `client.js` 注册的 `dispatch-approval` 卡片 body 渲染（0.3.1 起）；页面没刷新时可能只看到代码块，刷新页面即可。**0.7.2 起（M2）**：插件端的 `dispatch-approval` kind 改为通过 `ctx.inject` 延迟注册——即使 `actionCards` 服务晚于插件就绪，也会在服务可用时注册，不再因一次性抓取导致按钮点击无处理器、只能等超时；`cards.register`/`record` 抛错均被兜住，不影响审批桥启动。
 - **系统 Toast 提醒（0.6.0）**：审批一进入 pending，就通过宿主 **`notify`** 工具发一条 Windows 系统通知——和「黑心包工头」卡住时走的同一路（`@local/dsh-desktop-kit` 的 Toast）。标题 `贪心包工头 · 待审批（分支 b1）`，正文含工具、原因、审批 id、批次，并提示回到发起对话点「允许一次 / 拒绝」。best-effort：`notify` 未安装/被关闭/执行失败/抛错都不影响审批桥；默认开，`approvalNotify: false` 可关。注意专注助手/系统通知关闭时 Windows 可能不显示横幅，进程侧无法确认用户是否看到；只有 `approval/request` 被桥接时才发，不会每次轮询重复响。
 - 配置：`approvalBridge: true`（默认开）、`approvalTimeoutSeconds: 900`、`approvalNotify: true`（默认开）。
@@ -118,18 +118,18 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.7.2**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.3**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.2
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.3
 ```
 
-GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.7.2>
+GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.7.3>
 
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.2.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.3.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。

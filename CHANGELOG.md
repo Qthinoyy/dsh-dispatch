@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.7.3
+
+- **真实宿主验证修正（durable done 优先）**：0.7.2 发布后在本机真实批次 `d-0b2fc7b01eb2` 上验证时发现：批次已收集（分支 `settled/done`）后，若该分支会话又因晚到活动处于运行态（晚到消息/子代理通知/有人点进去续写），`readRow` 只在窗口不可读/未知时才把 done 归 `idle`，于是 `dispatch_status` 显示 `running`、`dispatch_collect` 报 `still-running` 并把已交付的 done 降级为 partial——与看板（按 state settled 计数）和 durable outcome 矛盾。修复：`entry.state==='settled' && entry.outcome==='done` 时 `effectiveStatus` 一律 `idle`；晚到会话活动不再翻转已完成批次。
+- **测试**：`verify-resilience` 101→103：新增 K5（settled done + fake 会话重新活跃 + 新 tool/call → status idle/done；collect 无 still-running、counts.done=1/partial=0）；合计 smoke 10 / model 114 / host 85 / queue 51 / bridge 47 / resilience 103 = **410** 全过。
+- **文档/发布**：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 同步 0.7.3；npm `@ouyangqiusheng/dsh-dispatch@0.7.3`、GitHub Release `v0.7.3`、市场 PR #24236 条目 tarball 指向 v0.7.3。
+
 ## 0.7.2
 
 > 独立多对话派发批次 `d-0b2fc7b01eb2`（5 支，全部 `team: "on"`，b1/b2/b3 并行、b4 依赖 b1+b2 补测试、b5 依赖前四支做独立红军 QA + 4 个子代理）修复 0.7.1 审计的 M1/M2/L1/L5/L7/L8/L10，并合入 QA 发现的 4 个重要边界修正。

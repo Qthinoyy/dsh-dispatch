@@ -65,7 +65,7 @@
 - **判定口径在报告里明说**：`REPORT.md` 新增「口径与边界」——失败分类是关键词启发式；Token/人工介入/过时只看窗口且截断时点名；`maxWorkers` 不计子代理；共享工作目录、无 worktree、不自动合并、`write_scopes` 只做预检与事后冲突；开关不是安全边界。
 - **合并与收尾仍是手工**：`dispatch_collect` 提供每支实测 diff（`workspaceChanges.summary`）、自报文件并集与写冲突清单；共享工作目录没有隔离/worktree，分支改动直接落在工作区。并行规模大时合并负担在发起方；建议按互不重叠模块拆任务，并在 `REPORT.md` 的冲突/口径节核对后再收尾。
 - **开关不是安全边界**：`/dispatch on|off` 状态在状态文件里，模型可改；真正的边界是会话权限预设、沙箱、审批桥、写范围/保留路径预检与目录 containment。
-- **0.7.2 修复口径**：审批只在本进程有活等待者且未超时时阻塞 reconcile；**正常超时只让等待中的审批请求以 `cancelled` 返回并记 `decision=timeout`，不强行 cancel 分支（分支随宿主 `turn/end` 收敛）**；插件重载/宿主重启后遗留的无等待者 pending 由 sweep 标 `expired`/`timeout`，对应 running 分支**先结算 `cancelled`（释放 `maxWorkers`、依赖者 `dependency_cancelled`）再异步 best-effort cancel**（避免 cancel 触发的 `turn/end(aborted)` 竞态；cancel 挂起不阻塞 pump/spawn），旧卡不再能放行；已结算/已删除分支上的旧卡点击按 `expired`/`timeout` 拒绝 `allowed-once`，null/坏记录 refused；审批按钮 kind 改用 `ctx.inject` 延迟注册且 register/record 异常兜底（M2）；`dispatch_spawn` 先创建批次目录再写 state，mkdir 失败不留孤儿 running 批次（L5）；错误分类加 `max_tokens` 变体与 `context deadline exceeded`（L7）；`dispatch_collect` 摘要加 `失败 N` 并返回 `counts`，`REPORT.md` 增「结果统计」+ failed 行标「失败（运行时；…）」不再按部分完成计，hung/unknown/stalled/aborted/blocked + done/partial 才计 partial，逐支「遗留」支持字符串 `open`（L8）；看板路由补充宿主 owner 鉴权与全局只读范围（L10）。
+- **0.7.2 修复口径**：审批只在本进程有活等待者且未超时时阻塞 reconcile；**正常超时只让等待中的审批请求以 `cancelled` 返回并记 `decision=timeout`，不强行 cancel 分支（分支随宿主 `turn/end` 收敛）**；插件重载/宿主重启后遗留的无等待者 pending 由 sweep 标 `expired`/`timeout`，对应 running 分支**先结算 `cancelled`（释放 `maxWorkers`、依赖者 `dependency_cancelled`）再异步 best-effort cancel**（避免 cancel 触发的 `turn/end(aborted)` 竞态；cancel 挂起不阻塞 pump/spawn），旧卡不再能放行；已结算/已删除分支上的旧卡点击按 `expired`/`timeout` 拒绝 `allowed-once`，null/坏记录 refused；审批按钮 kind 改用 `ctx.inject` 延迟注册且 register/record 异常兜底（M2）；`dispatch_spawn` 先创建批次目录再写 state，mkdir 失败不留孤儿 running 批次（L5）；错误分类加 `max_tokens` 变体与 `context deadline exceeded`（L7）；`dispatch_collect` 摘要加 `失败 N` 并返回 `counts`，`REPORT.md` 增「结果统计」+ failed 行标「失败（运行时；…）」不再按部分完成计，hung/unknown/stalled/aborted/blocked + done/partial 才计 partial，逐支「遗留」支持字符串 `open`（L8）；看板路由补充宿主 owner 鉴权与全局只读范围（L10）。 **0.7.3**：已 `settled/done` 的分支即使会话有晚到活动（晚到消息/子代理通知/续写），`dispatch_status`/`dispatch_collect` 仍按 `done`/`idle` 报告，不再报 `running`/`still-running` 或降级 partial（durable outcome 优先）。
 
 ## 审批桥（按钮卡片）
 
@@ -128,3 +128,4 @@
 - 并发的边界：`maxWorkers` 只数派发分支，不含分支内子代理；0.7.0 起子代理活跃/累计可见（内存计数、重载清零），`team: off` 的任务包要求分支不自开子代理，但没有硬上限；直接点进分支打字唤醒的回合不占名额，也不重开批次；对正在 `running` 的分支用 `queue` 续话跨回合不单独计一轮。硬并发请压在模型/宿主机层。
 - 开关（`/dispatch on|off`）不是安全边界：状态文件在 `~/.dsh`，模型可改；它只是行为约定，不能当权限控制。
 - 内部验收清单：[docs/INTERNAL-TEST.md](INTERNAL-TEST.md)。
+
