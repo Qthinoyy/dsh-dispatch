@@ -4,6 +4,8 @@
 
 技术包名 `@ouyangqiusheng/dsh-dispatch`；「贪心的包工头」是它在插件页与文档里的显示名。
 
+兼容 DSH `^0.3.0-rc.1 || >=0.4.0-rc.1 <0.5.0-0`；`0.4.0-rc.1` 已在真实宿主上完成派发、等待、汇总全链路验收。
+
 默认关闭，按对话开启。
 
 > **每个新对话都要先开一次。** 开关记在会话 id 上（`~/.dsh/storages/dsh-dispatch/state.json` 的 `modes`），新对话默认是关的：工具和 `/dispatch` 命令都在，但派发/投递/汇总会被拒绝，直到在那个对话里发一次 `/dispatch on`（或让模型调 `dispatch_mode`）。
@@ -118,18 +120,18 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.7.4**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.5**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.4
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.5
 ```
 
-GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 资产：<https://github.com/Qthinoyy/dsh-dispatch/releases/tag/v0.7.4>
+GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<https://github.com/Qthinoyy/dsh-dispatch/releases>
 
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.4.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.5.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。
@@ -168,6 +170,12 @@ config:
 ```
 
 测试：包内自带 `test/` 与 `scripts/`，装好后在包目录跑 `npm test`。内部验收清单见包内 [docs/INTERNAL-TEST.md](docs/INTERNAL-TEST.md)（开发工作区 `dist/贪心的包工头-内部测试说明.md` 为同一份同步副本，不随 npm 包发布）。
+
+## 0.7.5 DSH 0.4.0-rc.1 兼容
+
+- `engines.dsh` 扩为 `^0.3.0-rc.1 || >=0.4.0-rc.1 <0.5.0-0`，保留 0.3 支持并解除 0.4.0-rc.1 的版本兼容拦截；本次没有需要修改的运行时代码。
+- 在隔离的 DSH 0.4.0-rc.1 Web profile 中完成真实宿主验收：侧栏看板与 `GET /api/dispatch-board.data` 正常；真实模型依次调用 `dispatch_mode`、`dispatch_spawn`、`dispatch_wait`、`dispatch_collect`，成功创建分支会话并继承权限、等待 b1 结算、读取 `result.json` 并生成 `REPORT.md`。
+- 自动化测试仍为 422 项全过（10 + 114 + 85 + 51 + 47 + 115）。
 
 ## 0.7.4 低优先卫生版（0.7.3 审计后）
 

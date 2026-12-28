@@ -1,5 +1,13 @@
 # 更新记录
 
+## 0.7.5
+
+> DSH 0.4.0-rc.1 兼容性更新：版本声明扩展 + 真实 0.4 宿主全链路验收，运行时代码无需改动。
+
+- **兼容范围**：`engines.dsh` 从 `^0.3.0-rc.1` 扩为 `^0.3.0-rc.1 || >=0.4.0-rc.1 <0.5.0-0`，保留既有 0.3 支持，并允许 DSH 0.4.0-rc.1 加载本插件。
+- **真实宿主验收（DSH 0.4.0-rc.1）**：在隔离 profile 中加载本插件，确认侧栏「贪心包工头任务看板」与 `GET /api/dispatch-board.data` 正常；用真实模型跑通 `dispatch_mode → dispatch_spawn → dispatch_wait → dispatch_collect` 全链路，成功创建独立分支会话、传递权限、等待 b1 结算、读取 `result.json` 并生成 `REPORT.md`。0.4 的 `sessionController.resolveAgent` 返回 `{ agent } | { error }`、`SessionState`、`workspaceRegistry.resolveByPath/archiveSession`、`permissionPresets.set`、`agentTeams.setEnabled` 等现有调用均兼容。
+- **测试**：既有自动化测试 `smoke 10 / verify-model 114 / verify-host 85 / verify-queue 51 / verify-bridge 47 / verify-resilience 115 = 422` 全过；另在真实 DSH 0.4.0-rc.1 Web profile 完成上述端到端冒烟。
+
 ## 0.7.4
 
 > 0.7.3 审计的 5 个低优先项 + 新观察中的低风险部分；不改队列/审批主语义（L4/L6 为窄窗口修正）。
