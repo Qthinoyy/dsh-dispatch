@@ -1,18 +1,18 @@
-# 「贪心的包工头」内部测试说明（v0.7.5）
+# 「贪心的包工头」内部测试说明（v0.7.6）
 
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
-包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `^0.3.0-rc.1 || >=0.4.0-rc.1 <0.5.0-0`（0.3.0-rc.3 与 0.4.0-rc.1 实测）
-上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.5`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
+包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `>=0.3.0-rc.1 <5.0.0-0`（0.3.0-rc.3 与 0.4.0-rc.1 实测）
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.6`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
 
 ## 安装
 
 ```powershell
 # 推荐：从 npm 安装（发布未满 24h 时带版本号）
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.5
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.6
 
 # 或从 Release / tgz 资产安装
-dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.5.tgz
+dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.6.tgz
 ```
 
 装完在插件页确认「贪心的包工头」已启用（`application: applied`），或把包名加入该 profile 的 `dsh.profile.bundles`，重启 profile 或让插件管理器热加载。**装好后刷新一次页面**以加载 `client.js` 的新看板名称、状态修正与审批卡片 body。
@@ -68,6 +68,7 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 | 0.7.2 M1 竞态/旧卡/阻塞加固（QA 后） | 自动化覆盖：① fake `cancel` 同步 emit `turn/end(aborted)` → 分支仍是 `cancelled`、依赖者 `dependency_cancelled`、cancel 仍被请求；② `cancel` 永不 resolve → `dispatch_spawn` 仍及时返回并启动新分支；③ 分支已 settled 后点旧卡 → phase=`expired`、waiter=`cancelled`、分支保持 done；④ `approvals[id]=null` → `act` refused 不抛错；⑤ 已 `settled/done` 的分支后续会话有晚到活动（fake state=inactive 变 running + 新 tool/call）→ `dispatch_status` 仍 `idle`/done、`dispatch_collect` 无 `still-running` 缺口且 counted done（0.7.3，K5）；⑥ 独立 QA 探针复现回退版本会失败（`log-m1-races`、`bridge-cancel-race-probe`、`bridge-deadbranch-probe`） |
 | 0.7.4 卫生版（L2/L3 文档、L4、L6、低优先观察） | `approvalTimeoutSeconds` 夹取 0.05–604800 秒、非法回退 900、<1 秒提示毫秒；`cards.record` 同步/异步异常兜底；顶层 approvals 为数组时看板隐藏并经 sweep 归一为 `{}`；`boardData.result.open` 字符串计 1；L4：重开 drain 时先入链全部 pendingSends，drain 中新 `dispatch_send` 排后（测试队列 m1,m2 被 gate 阻塞时 m3 立即入链但不先投递，释放后顺序 m1→m2→m3）；L6：prompt/cancel 抛错后还原 `status/summarySent/summaryAttempts/startedAt`；输出 lossless JSON 断言（无 undefined/NaN/Infinity）。L2/L3/L9 保留为已知限制 |
 | 0.7.5 DSH 0.4.0-rc.1 兼容 | 隔离 profile 加载 0.4.0-rc.1 Web host，侧栏看板与 board API 正常；真实模型完成 `dispatch_mode → dispatch_spawn → dispatch_wait → dispatch_collect`，分支 b1 创建、继承权限、写 `result.json` 并 `done` 结算，生成 `REPORT.md`。未改运行时代码，自动化 422 项仍全过 |
+| 0.7.6 版本范围放宽 | `engines.dsh` 统一为 `>=0.3.0-rc.1 <5.0.0-0`；semver 校验旧 0.3、0.4.0-rc.1、4.9.9 通过，5.0.0-0/5.0.0 拒绝；运行时代码不变，422 项全过 |
 | 归档 | `dispatch_archive` 把整批分支从侧栏归档；空失败批次会被剪除（state + 目录），仍有排队/运行的批次不允许剪除 |
 
 ## 已知限制（不是 bug）

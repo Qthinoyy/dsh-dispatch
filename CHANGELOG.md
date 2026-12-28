@@ -1,5 +1,13 @@
 # 更新记录
 
+## 0.7.6
+
+> 版本范围校正：按用户要求把 DSH 兼容上界统一放宽到 `<5.0.0-0`，覆盖 0.4.x 起的 5.0 之前版本；运行时代码不变。
+
+- **兼容范围**：`engines.dsh` 从 `^0.3.0-rc.1 || >=0.4.0-rc.1 <0.5.0-0` 统一为 `>=0.3.0-rc.1 <5.0.0-0`。保留对 `0.3.0-rc.1` / `0.3.0` 的历史支持，同时允许 `0.4.0-rc.1` 及 5.0.0 之前各版本加载；`5.0.0-0` 仍被拒绝。DSH 用 `semver.satisfies(version, range, { includePrerelease: true })` 校验，`0.4.0-rc.1` 已由真实 Host 验证。
+- **低/高版本兼容**：运行时代码没有硬编码 0.4 专属入口；`sessionController.resolveAgent` 同时兼容旧的抛错/直返路径与 0.4 的 `{ agent } | { error }` 返回，`workspaceRegistry.resolveByPath/archiveSession`、`permissionPresets.set`、`agentTeams.setEnabled` 等通过可选服务调用，旧 Host 缺服务时保持 fail-closed 降级。0.4.0-rc.1 真实 Host 全链路（看板 API、`dispatch_mode/spawn/wait/collect`、分支会话）已实测通过；0.3.x 由原有测试与既有发布支持。
+- **测试**：自动化 `10 / 114 / 85 / 51 / 47 / 115 = 422` 项全过；semver 范围校验 `0.3.0-rc.1`、`0.3.0`、`0.4.0-rc.1`、`4.9.9` 为 true，`5.0.0-0`、`5.0.0` 为 false。
+
 ## 0.7.5
 
 > DSH 0.4.0-rc.1 兼容性更新：版本声明扩展 + 真实 0.4 宿主全链路验收，运行时代码无需改动。

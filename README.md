@@ -4,7 +4,7 @@
 
 技术包名 `@ouyangqiusheng/dsh-dispatch`；「贪心的包工头」是它在插件页与文档里的显示名。
 
-兼容 DSH `^0.3.0-rc.1 || >=0.4.0-rc.1 <0.5.0-0`；`0.4.0-rc.1` 已在真实宿主上完成派发、等待、汇总全链路验收。
+兼容 DSH `>=0.3.0-rc.1 <5.0.0-0`；`0.3.0-rc.1` 起的旧版本保留支持，`0.4.0-rc.1` 已在真实宿主上完成派发、等待、汇总全链路验收，5.0.0 之前版本按同一 DSH API 面声明确认可加载。
 
 默认关闭，按对话开启。
 
@@ -120,10 +120,10 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.7.5**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.6**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.5
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.6
 ```
 
 GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<https://github.com/Qthinoyy/dsh-dispatch/releases>
@@ -131,7 +131,7 @@ GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.5.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.6.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。
@@ -170,6 +170,12 @@ config:
 ```
 
 测试：包内自带 `test/` 与 `scripts/`，装好后在包目录跑 `npm test`。内部验收清单见包内 [docs/INTERNAL-TEST.md](docs/INTERNAL-TEST.md)（开发工作区 `dist/贪心的包工头-内部测试说明.md` 为同一份同步副本，不随 npm 包发布）。
+
+## 0.7.6 版本范围放宽（<5.0.0）
+
+- `engines.dsh` 统一为 `>=0.3.0-rc.1 <5.0.0-0`：保留 0.3.0-rc.1/0.3.0 旧支持，覆盖 0.4.0-rc.1 起的 5.0 之前版本，拒绝 5.0.0。
+- `0.4.0-rc.1` 已实测；低版本依赖的 `sessionController.resolveAgent` 抛错/直返与 `{ agent } | { error }` 两种形态、可选 `workspaceRegistry`/`permissionPresets`/`agentTeams` 服务均由运行时代码兼容。本次只改兼容范围与文档，未改运行时代码。
+- 自动化 **422** 项仍全过；semver 边界校验通过。
 
 ## 0.7.5 DSH 0.4.0-rc.1 兼容
 
