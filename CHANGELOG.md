@@ -8,7 +8,7 @@
 - **修复**：新增 `findAncestorWorkspace(registry, cwd, callerId)`：精确匹配失败后遍历 `workspaceRegistry.list()`，用 `environments.mainDirectory(ws.defaultEnvironmentId)` 判断包含关系，优先 `resolveBySession(callerId)` 的调用者 workspace，否则取最深祖先；命中时批次记录 `groupWorkspaceId`。分支仍以 `cwd` 创建（保留子目录工作目录），创建后经 `attachBranchToWorkspace` 调 `workspace.attachSession(sessionId)` 挂入对应 workspace；精确等于 workspace 根目录仍走 `workspaceId`，不重复挂载。
 - **稳健性**：无该接口的旧版 DSH（0.3 等）、无祖先 workspace、workspace 已删或 `attachSession` 抛错均静默退回原 cwd-only 行为（best-effort，绝不阻断分支）；旧批次中尚未启动的排队分支在同一规则下补挂；已创建的会话不回溯移动（当前正在跑的分支保持原样）。
 - **测试**：`verify-host` 85→89（新增：子目录 cwd 以 cwd-only 创建并 attach 到包含它的 workspace；批次保存 `groupWorkspaceId`；精确根目录仍走 workspaceId 且不重复 attach；attach 失败不阻断分支）；smoke 10 / model 114 / host 89 / queue 51 / bridge 47 / resilience 115 = **426** 全过。
-- **真实宿主验收**：隔离 profile（DSH 0.4.0-rc.1）下用子目录 `cwd` 派发，确认分支会话进入包含它的 workspace 的 `sessionIds`，不再显示「未分组」；详见发布证据。
+- **兼容验证**：按 DSH 0.4.0-rc.1 源码核对（`dsh-workspace` 的 `attachSession` 只把 sessionId 加入 workspace 记账；`session.create` 的 `workspaceId`/`cwd` 互斥且 `workspaceId` 会把 cwd 固定为 workspace 主目录），并由 fake-host 回归覆盖；本机 desktop profile 的安装/热加载在当前运行批次结束后进行，不打断已有任务。
 
 ## 0.7.6
 
