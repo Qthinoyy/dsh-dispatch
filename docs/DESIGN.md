@@ -143,6 +143,15 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 - **0.7.3 真实宿主验证修正**：真实批次 `d-0b2fc7b01eb2` 收集后，b5 会话因晚到活动再次处于运行态——此时 `entry.state==='settled'` 且 `outcome==='done'`；原 `readRow` 仅在事件窗口读不到/未知时才把 done 归 `idle`，导致 `dispatch_status` 报 `running`、`dispatch_collect` 报 `still-running` 并降级 partial，与看板/durable outcome 不一致。现改为：只要 `entry.state==='settled'` 且 `outcome==='done'`，`effectiveStatus` 一律 `idle`（durable outcome 优先；晚到活动不翻转批次）；新增 `verify-resilience` K5 覆盖 status/collect（model 114 / bridge 47 / resilience 103 = **410** 项）。
 - **QA 后加固（lead 合入，0.7.2）**：独立红军 QA 发现并修复——① `abandonApproval` 改为先 `settleBranch(cancelled)` 再 fire-and-forget cancel（消除宿主 cancel→`turn/end(aborted)` 竞态与 cancel 挂起阻塞 pump/spawn）；② `act` 增加超时/分支存活校验，已结算/已删除分支旧卡不再 `allowed-once`，null/数组坏记录 refused；③ `cards.register` try/catch；④ L8 failed 桶只计 failed、标题「失败（运行时；…）」、`runtime-downgrade` 排除 failed/queued/cancelled、`REPORT.md` 增「## 结果统计」、collect 返回 `counts`；⑤ 补 M1 竞态/挂起 cancel/旧卡/null 记录与 L8 标签/统计测试。
 
+## 0.7.7 workspace 归属（DSH 0.4 侧栏分组）
+
+- DSH 0.4 侧栏按 Workspace 记账分组：`workspaceRegistry` 中某 workspace 的 `sessionIds` 不含普通会话时，该会话显示在「未分组」。
+- DSH API 约束：`session.create({ workspaceId })` 会把 cwd 设为该 workspace 默认环境的主目录；`session.create({ cwd })` 保留自定义目录但不自动挂 workspace；两者不能同时传。因此 `dispatch.cwd` 命中 workspace 根目录时走 `workspaceId`，是子目录时只能走 `cwd` 并在创建后补挂。
+- 0.7.7 实现：`findAncestorWorkspace(registry, cwd, callerId)` 在精确 `resolveByPath(cwd)` 未命中后，遍历 `registry.list()` 并以 `environments.mainDirectory(w.defaultEnvironmentId)` 为主目录，按 `path.relative` 判断是否包含 `cwd`；优先选择 `resolveBySession(callerId)` 命中的调用者 workspace，否则取最深祖先。命中时批次记录 `groupWorkspaceId`（不设 `workspaceId`）。
+- `attachBranchToWorkspace(dispatch, sessionId)`：分支 `session.create({ cwd })` 成功后，按 `groupWorkspaceId` 取 workspace（取不到或旧批次没有该字段时按 `dispatch.cwd` 重新查找），调用 `workspace.attachSession(sessionId)` 把会话加入 Workspace 记账；不改会话 cwd/历史。`attachSession` 只写 workspace 的 `sessionIds`（`dsh-workspace` 实现），因此不影响运行中的 Agent。
+- 失败策略：缺少 0.4 workspace 接口（旧版 DSH）、无祖先 workspace、workspace 已删除、attach 抛错都静默退回 cwd-only 会话；分组是 best-effort，绝不让分支失败。旧批次尚未启动的排队分支在创建时会按同一规则补挂；已经存在的分支会话不回溯移动。
+- 测试：`verify-host` 85→89（子目录 cwd 创建并 attach；精确根目录仍走 `workspaceId` 且不重复 attach；attach 失败不阻断分支）；合计 **426** 全过。
+
 ## 复核修正（0.5.1：4 个独立复核代理后的加固）
 
 - **人工介入/过时误报（高）**：DSH 把 `runtime-context` / `time-context` / `skill-catalog` / `action-cards` 等系统提醒也记成 `user/message`（无 rpcId）。`foldBranch` 现在只在 `source.kind === 'user'` 且 rpcId 不以 `<dispatchId>:<branch>:` 开头时计 `foreignMessages`/`lastForeignTime`；系统注入不再把每支误标 ✋ 或让长任务误判 `result-stale`。

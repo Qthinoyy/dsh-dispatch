@@ -1,5 +1,15 @@
 # 更新记录
 
+## 0.7.7
+
+> 修复：DSH 0.4 下 `dispatch_spawn` 以 workspace 子目录作为 `cwd` 时，分支会话落入侧栏「未分组」。
+
+- **原因**：DSH 0.4 侧栏按 Workspace 记账分组；`session.create` 的 `workspaceId` 与 `cwd` 不能同时传，`workspaceId` 会把 cwd 固定为 workspace 默认环境主目录。`workspaceRegistry.resolveByPath(cwd)` 只做精确目录匹配；当批次 `cwd` 是 workspace 根目录的子目录（如 workspace `D:\agentWork`、`cwd = D:\agentWork\zpred3_red_re`）时解析不到 workspace，旧代码退回 `session.create({ cwd })`，会话不带 workspace 归属 → 「未分组」。
+- **修复**：新增 `findAncestorWorkspace(registry, cwd, callerId)`：精确匹配失败后遍历 `workspaceRegistry.list()`，用 `environments.mainDirectory(ws.defaultEnvironmentId)` 判断包含关系，优先 `resolveBySession(callerId)` 的调用者 workspace，否则取最深祖先；命中时批次记录 `groupWorkspaceId`。分支仍以 `cwd` 创建（保留子目录工作目录），创建后经 `attachBranchToWorkspace` 调 `workspace.attachSession(sessionId)` 挂入对应 workspace；精确等于 workspace 根目录仍走 `workspaceId`，不重复挂载。
+- **稳健性**：无该接口的旧版 DSH（0.3 等）、无祖先 workspace、workspace 已删或 `attachSession` 抛错均静默退回原 cwd-only 行为（best-effort，绝不阻断分支）；旧批次中尚未启动的排队分支在同一规则下补挂；已创建的会话不回溯移动（当前正在跑的分支保持原样）。
+- **测试**：`verify-host` 85→89（新增：子目录 cwd 以 cwd-only 创建并 attach 到包含它的 workspace；批次保存 `groupWorkspaceId`；精确根目录仍走 workspaceId 且不重复 attach；attach 失败不阻断分支）；smoke 10 / model 114 / host 89 / queue 51 / bridge 47 / resilience 115 = **426** 全过。
+- **真实宿主验收**：隔离 profile（DSH 0.4.0-rc.1）下用子目录 `cwd` 派发，确认分支会话进入包含它的 workspace 的 `sessionIds`，不再显示「未分组」；详见发布证据。
+
 ## 0.7.6
 
 > 版本范围校正：按用户要求把 DSH 兼容上界统一放宽到 `<5.0.0-0`，覆盖 0.4.x 起的 5.0 之前版本；运行时代码不变。

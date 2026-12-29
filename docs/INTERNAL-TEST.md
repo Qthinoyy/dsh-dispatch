@@ -1,18 +1,18 @@
-# 「贪心的包工头」内部测试说明（v0.7.6）
+# 「贪心的包工头」内部测试说明（v0.7.7）
 
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
 包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `>=0.3.0-rc.1 <5.0.0-0`（0.3.0-rc.3 与 0.4.0-rc.1 实测）
-上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.6`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（仓库年龄门槛预计自动 regate 清除）。`plugin_audit` **47/47**。
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.7`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（已于 2026-12-21 合并；0.7.7 的 Release 资产与条目版本刷新随本次发布处理）。`plugin_audit` **47/47**。
 
 ## 安装
 
 ```powershell
 # 推荐：从 npm 安装（发布未满 24h 时带版本号）
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.6
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.7
 
 # 或从 Release / tgz 资产安装
-dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.6.tgz
+dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.7.tgz
 ```
 
 装完在插件页确认「贪心的包工头」已启用（`application: applied`），或把包名加入该 profile 的 `dsh.profile.bundles`，重启 profile 或让插件管理器热加载。**装好后刷新一次页面**以加载 `client.js` 的新看板名称、状态修正与审批卡片 body。
@@ -69,6 +69,7 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 | 0.7.4 卫生版（L2/L3 文档、L4、L6、低优先观察） | `approvalTimeoutSeconds` 夹取 0.05–604800 秒、非法回退 900、<1 秒提示毫秒；`cards.record` 同步/异步异常兜底；顶层 approvals 为数组时看板隐藏并经 sweep 归一为 `{}`；`boardData.result.open` 字符串计 1；L4：重开 drain 时先入链全部 pendingSends，drain 中新 `dispatch_send` 排后（测试队列 m1,m2 被 gate 阻塞时 m3 立即入链但不先投递，释放后顺序 m1→m2→m3）；L6：prompt/cancel 抛错后还原 `status/summarySent/summaryAttempts/startedAt`；输出 lossless JSON 断言（无 undefined/NaN/Infinity）。L2/L3/L9 保留为已知限制 |
 | 0.7.5 DSH 0.4.0-rc.1 兼容 | 隔离 profile 加载 0.4.0-rc.1 Web host，侧栏看板与 board API 正常；真实模型完成 `dispatch_mode → dispatch_spawn → dispatch_wait → dispatch_collect`，分支 b1 创建、继承权限、写 `result.json` 并 `done` 结算，生成 `REPORT.md`。未改运行时代码，自动化 422 项仍全过 |
 | 0.7.6 版本范围放宽 | `engines.dsh` 统一为 `>=0.3.0-rc.1 <5.0.0-0`；semver 校验旧 0.3、0.4.0-rc.1、4.9.9 通过，5.0.0-0/5.0.0 拒绝；运行时代码不变，422 项全过 |
+| 0.7.7 子目录 cwd 的 workspace 归属修复 | `cwd` 精确等于 workspace 根目录 → `session.create({ workspaceId })`；`cwd` 为 workspace 主目录子目录 → `session.create({ cwd })` 后 `workspace.attachSession(branchSessionId)` 挂到最近祖先 workspace（优先调用者自己的），侧栏不再落「未分组」。`verify-host` 新增 4 项：子目录 cwd-only 创建 + 挂载记录、批次保存 `groupWorkspaceId`、精确根目录不重复 attach、attach 失败仍启动分支；旧版 DSH 无接口/无祖先 workspace 自动退回原行为；修复前已创建会话不回溯迁移 |
 | 归档 | `dispatch_archive` 把整批分支从侧栏归档；空失败批次会被剪除（state + 目录），仍有排队/运行的批次不允许剪除 |
 
 ## 已知限制（不是 bug）
@@ -88,7 +89,7 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 - 分支共享工作目录，靠 `write_scopes` + 保留路径自律（`package.json`、`cordis.patch.yml`、锁文件、`CHANGELOG.md`、`.gitignore` 不能被分支认领）。
 - 开关不是安全边界：模型可写 `~/.dsh`，能自己改状态文件；真正的边界是归属校验、目录 containment、权限只收窄、保留路径/写范围预检、审批桥与 fail-closed 超时。看板只读路由 `GET /api/dispatch-board.data` 走宿主路由层的 **owner 鉴权**（非 owner 请求会被拒 401/403），但对 owner 是全局的：本机 owner 的任意会话页面都能读到所有批次的标题、目标、摘要、审批原因等派发元数据，不是跨会话机密（全局看板的设计例外）；写操作仍按批次归属校验（0.7.2 明确，L10）。
 - 0.7.2/0.7.3/0.7.4 修复口径：审批只在本进程有活等待者且未超时时阻塞 reconcile；正常超时只让等待中的审批请求返回 `cancelled`/`timeout`（不强行 cancel 分支，分支随宿主 `turn/end` 收敛）；重载/重启遗留的无等待者 pending 被 sweep 标 `expired`/`timeout`，对应 running 分支先结算 `cancelled`（释放槽位、依赖者 `dependency_cancelled`）再异步 best-effort cancel（避免 `turn/end(aborted)` 竞态、不阻塞 pump/spawn）；旧卡（含已结算/已删除分支）不再放行 `allowed-once`；M2 延迟注册 + register/record 异常兜底；L5 先 mkdir 后 state（有自动化回归）；L7 分类扩展；L8 failed 单列 + 结果统计 + collect counts + `countRows` 同源 + 字符串 open；L10 路由 owner 鉴权说明；0.7.3：已 `settled/done` 分支即使会话有晚到活动，status/collect 仍按 `done`/`idle`（durable outcome 优先，不再报 `still-running`/降级 partial）；0.7.4：超时夹取与提示、approvals 畸形归一、看板 open、L4 续派 FIFO、L6 失败回滚、cards.record 异步拒绝兜底、runtime-downgrade 文案、输出 lossless JSON 断言。独立 QA（b5 + 4 子代理）发现并修复了 4 个重要边界问题；测试 10/114/85/51/47/115 = **422** 全过。
-- 低优先已知限制（0.7.4 文档化）：L2 审批列表只裁剪已决记录（总数约 100，未决靠超时/sweep 清理）；L3 state 读写无跨进程锁，按单 host 实例设计，多进程共享 `$DSH_HOME` 同时写可能丢更新或突破 `maxWorkers`；L9 子代理记账为内存计数、约 600 活跃才触发清理、插件重载清零，仅可见性不是硬限流；`needs-approval + done` 仍按结果文件计 done（缺口另列）。超时提示夹取 0.05–604800 秒，非法值回退 900。
+- 低优先已知限制（0.7.4 文档化）：L2 审批列表只裁剪已决记录（总数约 100，未决靠超时/sweep 清理）；L3 state 读写无跨进程锁，按单 host 实例设计，多进程共享 `$DSH_HOME` 同时写可能丢更新或突破 `maxWorkers`；L9 子代理记账为内存计数、约 600 活跃才触发清理、插件重载清零，仅可见性不是硬限流；`needs-approval + done` 仍按结果文件计 done（缺口另列）。超时提示夹取 0.05–604800 秒，非法值回退 900。0.7.7 起子目录 cwd 分支挂到最近祖先 workspace；无 workspace 祖先或旧版 DSH 仍可能未分组，修复前已创建会话不回溯。
 
 ## 复跑测试
 
@@ -103,13 +104,13 @@ npm test
 ```
 smoke: 10 checks passed
 verify-model: 114 checks passed
-verify-host: 85 checks passed
+verify-host: 89 checks passed
 verify-queue: 51 checks passed
 verify-bridge: 47 checks passed
 verify-resilience: 115 checks passed
 ```
 
-合计 **422** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
+合计 **426** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
 
 ## 报问题时请附上
 

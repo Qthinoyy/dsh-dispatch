@@ -67,6 +67,61 @@ function realPathOf(target) {
   }
 }
 
+/**
+ * DSH 0.4+ groups sidebar conversations by Workspace accounting. A batch may
+ * target a subdirectory of a workspace (the user's main directory is the
+ * workspace root); such a directory does not match `resolveByPath` (exact
+ * match only), so a cwd-only Session would be filed under "未分组".
+ * Find the nearest workspace whose default environment contains `cwd`, preferring
+ * the caller's own workspace when it is an ancestor. The branch keeps its own
+ * subdirectory cwd; the caller attaches the new Session to this workspace after
+ * creation. Older hosts without the 0.4 workspace shape return undefined.
+ */
+function findAncestorWorkspace(registry, cwd, callerId) {
+  try {
+    if (registry === undefined || registry === null) return undefined
+    if (typeof registry.list !== 'function' || registry.environments === undefined) return undefined
+    if (typeof registry.environments.mainDirectory !== 'function') return undefined
+    const canonical = realPathOf(cwd)
+    const candidates = []
+    for (const workspace of registry.list() || []) {
+      if (workspace === undefined || workspace === null) continue
+      let directory
+      try {
+        directory = registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+      } catch {
+        continue
+      }
+      if (typeof directory !== 'string' || directory.length === 0) continue
+      const real = realPathOf(directory)
+      const relative = path.relative(real, canonical)
+      if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
+        candidates.push({ workspace, depth: real.length })
+      }
+    }
+    if (candidates.length === 0) return undefined
+    if (typeof registry.resolveBySession === 'function') {
+      let callerWorkspace
+      try {
+        callerWorkspace = registry.resolveBySession(callerId)
+      } catch {
+        callerWorkspace = undefined
+      }
+      const callerWorkspaceId = callerWorkspace === undefined || callerWorkspace === null
+        ? undefined
+        : (callerWorkspace.id ?? callerWorkspace.workspaceId)
+      if (typeof callerWorkspaceId === 'string') {
+        const own = candidates.find(item => item.workspace.id === callerWorkspaceId)
+        if (own !== undefined) return own.workspace
+      }
+    }
+    candidates.sort((left, right) => right.depth - left.depth)
+    return candidates[0].workspace
+  } catch {
+    return undefined
+  }
+}
+
 /** Create a directory and prove its real path stays inside the batch root. */
 function ensureInside(base, target) {
   fs.mkdirSync(target, { recursive: true })
@@ -583,6 +638,27 @@ export function apply(ctx, config = {}) {
     return run
   }
 
+  /**
+   * Attach a cwd-only branch Session to the workspace containing the batch's
+   * cwd, so it appears in that workspace group in the DSH sidebar instead of
+   * "未分组". Best effort: grouping must never fail or interrupt a branch.
+   */
+  const attachBranchToWorkspace = async (dispatch, sessionId) => {
+    if (dispatch.workspaceId !== undefined) return
+    try {
+      const registry = ctx.workspaceRegistry
+      if (registry === undefined || registry === null || typeof registry.get !== 'function') return
+      let workspace
+      if (typeof dispatch.groupWorkspaceId === 'string') workspace = registry.get(dispatch.groupWorkspaceId)
+      if (workspace === undefined) workspace = findAncestorWorkspace(registry, dispatch.cwd, dispatch.ownerSessionId)
+      if (workspace === undefined || workspace === null || typeof workspace.attachSession !== 'function') return
+      await workspace.attachSession(sessionId)
+    } catch {
+      // The workspace may have been deleted or moved since spawn; leave the
+      // Session as cwd-only rather than turning a grouping nicety into a failure.
+    }
+  }
+
   const startBranchTask = async (dispatchId, branchName) => {
     const snapshot = readState()
     const dispatch = snapshot.dispatches[dispatchId]
@@ -638,6 +714,7 @@ export function apply(ctx, config = {}) {
         ...(dispatch.agentPreset === undefined ? {} : { agentPreset: dispatch.agentPreset }),
       })
       sessionId = session.sessionId
+      await attachBranchToWorkspace(dispatch, sessionId)
       const permissionPresets = service('permissionPresets')
       const agentTeams = service('agentTeams')
       let found
@@ -1543,7 +1620,10 @@ export function apply(ctx, config = {}) {
 
       // `session.create` accepts either workspaceId or cwd, never both. Prefer the
       // workspace so the new conversation lands in the sidebar; only a cwd exactly
-      // at the workspace root qualifies.
+      // at the workspace root qualifies for workspaceId creation. A cwd in a
+      // subdirectory of a workspace is created by cwd (to keep that working
+      // directory) and the Session is attached to the containing workspace after
+      // creation; otherwise it lands in the sidebar's "未分组" section.
       let workspaceId
       try {
         const workspace = await ctx.workspaceRegistry.resolveByPath(cwd)
@@ -1551,6 +1631,11 @@ export function apply(ctx, config = {}) {
         if (workspace !== undefined) workspaceId = workspace.id
       } catch {
         // Without a resolvable workspace the Session is created by cwd alone.
+      }
+      let groupWorkspaceId
+      if (workspaceId === undefined) {
+        const ancestor = findAncestorWorkspace(ctx.workspaceRegistry, cwd, caller.id)
+        if (ancestor !== undefined) groupWorkspaceId = ancestor.id
       }
 
       const dispatchId = newDispatchId()
@@ -1634,6 +1719,7 @@ export function apply(ctx, config = {}) {
           cwd,
           root,
           workspaceId,
+          groupWorkspaceId,
           agentPreset: args.agent_preset,
           teamOn,
           targetPreset,

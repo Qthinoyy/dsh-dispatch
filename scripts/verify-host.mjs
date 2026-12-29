@@ -72,6 +72,19 @@ const fakePermissions = {
 presetOf.set(agentA.session, 'danger-full-access')
 presetOf.set(agentB.session, 'workspace-write')
 
+const nestedWork = path.join(work, 'nested')
+fs.mkdirSync(nestedWork, { recursive: true })
+const workspaceAttachments = []
+let attachThrowsFor = null
+const fakeWorkspace = {
+  id: 'ws-1',
+  defaultEnvironmentId: 'env-1',
+  async attachSession(sessionId) {
+    if (sessionId === attachThrowsFor) throw new Error('workspace attach failed (fake)')
+    workspaceAttachments.push(sessionId)
+  },
+}
+
 const observedSummaries = new Map()
 const fakeWorkspaceChanges = {
   summary(sessionId, seq) {
@@ -125,7 +138,19 @@ const ctx = {
       if (archiveThrows.has(id)) throw new Error('workspace/active-session')
       calls.archived.push(id)
     },
-    async resolveByPath() { return { id: 'ws-1', path: work } },
+    async resolveByPath(target) {
+      const real = fs.realpathSync.native(target)
+      return real === fs.realpathSync.native(work) ? fakeWorkspace : undefined
+    },
+    async resolveBySession(id) { return id === 'sess-A' ? fakeWorkspace : undefined },
+    get(id) { return id === 'ws-1' ? fakeWorkspace : undefined },
+    list() { return [fakeWorkspace] },
+    environments: {
+      mainDirectory(id) {
+        if (id !== 'env-1') throw new Error('unknown environment')
+        return work
+      },
+    },
   },
   workingDirectory: { get() { return work } },
   get(name) {
@@ -470,6 +495,34 @@ ok('failing spawn archives the failed session', calls.archived.length === before
 const lastRecord = Object.values(readSaved().dispatches).pop()
 const failedBranch = lastRecord.branches.find(b => b.branch === 'b2')
 ok('failing spawn records the branch failed', failedBranch.state === 'settled' && failedBranch.outcome === 'failed')
+
+/* corrupt state file degrades instead of throwing */
+/* nested cwd: branch Session keeps its subdirectory cwd but is attached to the containing workspace */
+const beforeNested = calls.created.length
+const attachmentsBefore = workspaceAttachments.length
+const nestedSpawn = await tool('dispatch_spawn').execute({
+  cwd: nestedWork,
+  tasks: [{ title: '子目录任务', goal: '在嵌套目录里干活', write_scopes: ['src'] }],
+}, exec())
+const nestedRecord = readSaved().dispatches[nestedSpawn.dispatch_id]
+const nestedSessionId = nestedSpawn.branches[0].session_id
+const nestedCreate = calls.created[beforeNested]
+ok('nested cwd creates the Session by cwd only (not workspaceId)', nestedCreate.workspaceId === undefined && nestedCreate.cwd === fs.realpathSync.native(nestedWork))
+ok('nested cwd Session is attached to the containing workspace', nestedRecord.workspaceId === undefined && nestedRecord.groupWorkspaceId === 'ws-1'
+  && workspaceAttachments.length === attachmentsBefore + 1 && workspaceAttachments.includes(nestedSessionId))
+ok('exact workspace root creation still passes workspaceId and is not attached twice', calls.created[0].workspaceId === 'ws-1' && !workspaceAttachments.includes(calls.created[0].sessionId || 's-1'))
+
+/* grouping is best-effort: a failed attach must not fail the branch */
+const beforeAttachFailure = calls.created.length
+attachThrowsFor = `s-${beforeAttachFailure + 1}`
+const attachFailedSpawn = await tool('dispatch_spawn').execute({
+  cwd: nestedWork,
+  tasks: [{ title: '归属失败任务', goal: '即使挂载失败也继续干活', write_scopes: ['src'] }],
+}, exec())
+attachThrowsFor = null
+ok('attach failure does not fail or block the branch', attachFailedSpawn.branches[0].state === 'running'
+  && attachFailedSpawn.branches[0].session_id === `s-${beforeAttachFailure + 1}`
+  && !workspaceAttachments.includes(attachFailedSpawn.branches[0].session_id))
 
 /* corrupt state file degrades instead of throwing */
 fs.writeFileSync(statePath, 'null', 'utf8')
