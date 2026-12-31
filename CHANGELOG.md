@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.7.11
+
+- **说明同步（无功能变更）**：同步所有用户可见的「说明」文本到 0.7.10 的实现——插件页 `locale/en.json`、`locale/zh.json` 的 `meta.description` 补上可复用能力库（自愈自成长）、分发者轻量协调守卫、主动压缩；市场条目 `data/plugins/Qthinoyy__dsh-dispatch.yml` 的中英文 `description` 同步更新（PR #28450 内更新）；`README.md`/`docs/INTERNAL-TEST.md` 的安装版本指向 0.7.11。
+- **测试**：无代码/测试变更，518 项仍全过；解包复跑通过。
+
 ## 0.7.10
 
 - **主动压缩（分发者）**：新增 `lib/compact.js` 纯策略与宿主接线。分发模式开启的会话在 `turn/end` 后，若 `ctx.tokenMeter.contextPressure()` 的 `pressureTokens/contextWindow` ≥ `compactRatio`（默认 0.6，0.2–0.95），在 agent 空闲时调用 `ctx.compaction.compactNow(agent, signal)` 折掉较早历史；忙碌自动重试（400ms/1500ms/3000ms，最多 3 次），同会话按 `compactCooldownSeconds`（默认 60）冷却，120 秒超时，失败/缺服务静默；不改变 state、队列与 collect。

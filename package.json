@@ -1,6 +1,6 @@
 {
   "name": "@ouyangqiusheng/dsh-dispatch",
-  "version": "0.7.10",
+  "version": "0.7.11",
   "description": "Greedy foreman: batch tasks across conversations — depends_on, approval toasts, gap reports, diagnostics, tokens, subagent counts, self-growth skills, lead guard, proactive compaction, wait, board.",
   "type": "module",
   "license": "MIT",

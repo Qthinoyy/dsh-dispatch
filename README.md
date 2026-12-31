@@ -123,10 +123,10 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.7.10**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.11**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.10
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.11
 ```
 
 GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<https://github.com/Qthinoyy/dsh-dispatch/releases>
@@ -134,7 +134,7 @@ GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.10.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.11.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。
