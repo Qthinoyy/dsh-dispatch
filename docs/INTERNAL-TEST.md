@@ -3,7 +3,7 @@
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
 包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `>=0.3.0-rc.1 <5.0.0-0`（0.3.0-rc.3 与 0.4.0-rc.1 实测）
-上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.8`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（已于 2026-12-21 合并；0.7.7 的 Release 资产与条目版本刷新随本次发布处理）。`plugin_audit` **46/46**。
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.8`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（已于 2026-12-21 合并；0.7.7 的 Release 资产与条目版本刷新随本次发布处理）。`plugin_audit` **47/47**。
 
 ## 安装
 
@@ -112,7 +112,7 @@ verify-bridge: 47 checks passed
 verify-resilience: 115 checks passed
 ```
 
-合计 **480** 项。上架审计：`plugin_audit` **46/46**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
+合计 **480** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
 
 ## 报问题时请附上
 
