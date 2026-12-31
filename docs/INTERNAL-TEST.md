@@ -1,18 +1,18 @@
-# 「贪心的包工头」内部测试说明（v0.7.9）
+# 「贪心的包工头」内部测试说明（v0.7.10）
 
 把一个任务分发给多个**独立的主对话**并行执行——不是子智能体，侧栏里就是普通对话，可以点进去接管。收尾时按结果文件与运行时状态汇总，缺口显式列出。
 
 包名：`@ouyangqiusheng/dsh-dispatch` · 插件显示名：贪心的包工头 · 侧边看板显示名：**贪心包工头任务看板** · 兼容 DSH `>=0.3.0-rc.1 <5.0.0-0`（0.3.0-rc.3 与 0.4.0-rc.1 实测）
-上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.9`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（已于 2026-12-21 合并；0.7.7 的 Release 资产与条目版本刷新随本次发布处理）。`plugin_audit` **47/47**。
+上架状态：**已上架发布**——npm `@ouyangqiusheng/dsh-dispatch@0.7.10`（latest）、GitHub 仓库 `Qthinoyy/dsh-dispatch`；市场 PR `awesome-dsh-plugin/awesome-dsh-plugin#24236`（已于 2026-12-21 合并）· `#28450`（开放中，把条目 tarball 更新到 v0.7.10）。`plugin_audit` **47/47**。
 
 ## 安装
 
 ```powershell
 # 推荐：从 npm 安装（发布未满 24h 时带版本号）
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.9
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.10
 
 # 或从 Release / tgz 资产安装
-dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.9.tgz
+dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0.7.10.tgz
 ```
 
 装完在插件页确认「贪心的包工头」已启用（`application: applied`），或把包名加入该 profile 的 `dsh.profile.bundles`，重启 profile 或让插件管理器热加载。**装好后刷新一次页面**以加载 `client.js` 的新看板名称、状态修正与审批卡片 body。
@@ -72,10 +72,12 @@ dsh plugin --profile <你的 profile> add <路径>\ouyangqiusheng-dsh-dispatch-0
 | 0.7.7 子目录 cwd 的 workspace 归属修复 | `cwd` 精确等于 workspace 根目录 → `session.create({ workspaceId })`；`cwd` 为 workspace 主目录子目录 → `session.create({ cwd })` 后 `workspace.attachSession(branchSessionId)` 挂到最近祖先 workspace（优先调用者自己的），侧栏不再落「未分组」。`verify-host` 新增 4 项：子目录 cwd-only 创建 + 挂载记录、批次保存 `groupWorkspaceId`、精确根目录不重复 attach、attach 失败仍启动分支；旧版 DSH 无接口/无祖先 workspace 自动退回原行为；修复前已创建会话不回溯迁移 |
 | 0.7.8 自愈自成长（skills 上报/能力库/注入） | 结果契约新增可选 `skills`，分支完成后主动上报可复用能力；`dispatch_collect`（write=true 且 skillsEnabled）收获 done+未改向分支的 skills，坏项 skipped、同名更新/幂等、TTL 90 天、每 scope 200 条；持久化 `DSH_HOME/storages/dsh-dispatch/skills.json`，坏文件自动 `.corrupt-*` 重建；`dispatch_spawn` 新分支按 title+goal+acceptance 相关性命中最多 5 条注入任务包（只注入匹配项，含已校验 artifact 路径，uses++）；`REPORT.md`/collect 增「可复用能力」，`/dispatch skills [关键词]` 可查；`skillsEnabled:false` 全关。新增 `verify-skills` 38 项；verify-model 120、verify-host 99；合计 480 |
 | 0.7.9 分发者轻量协调守卫（lead guard） | POLICY 新增强建议：分发者只做轻量协调，重读/跑命令/审计交给分支或 subagent；默认 `leadGuard:'block'` 用 `ctx.tools.guard` 在分发者拥有 running/queued 分支时拦截重活工具（ops_bash/ops_inspect_local_file/ops_grep/ops_glob/bash/pwsh/terminal_send/read/read_file/grep/glob），返回原因并提示委派或先 `/dispatch off`；`dispatch_*`、`subagent`/`subagent_fork`、`apply_patch/edit/write`、其它会话、无活跃分支与 `/dispatch off` 放行；`leadGuard:'off'` 只关硬拦截；无 `ctx.tools.guard` 旧宿主退回 POLICY。新增 `verify-lead-guard` 12 项；verify-host 101；合计 494 |
+| 0.7.10 主动压缩（proactive compaction） | 分发模式开启的会话在 `turn/end` 后，压力 ≥ `compactRatio`（默认 0.6）且 agent 空闲时调用宿主 `ctx.compaction.compactNow` 压缩旧历史（忙碌重试 3 次、冷却 60s、120s 超时、失败静默）；`dispatch_send` 重开空闲分支时，续派 prompt 入队前先按同一阈值压缩旧历史（维护期内 prompt 排队、失败照常续派）；任务包新增「## 上下文纪律」，POLICY 增加主动收口与运行中分支收敛提醒；`/dispatch status` 显示开关与阈值；`proactiveCompact:'off'` 关闭自动触发。新增 `scripts/verify-compact.mjs` 23 项；`verify-model` 120→121；合计 **518** 全过。 |
 | 归档 | `dispatch_archive` 把整批分支从侧栏归档；空失败批次会被剪除（state + 目录），仍有排队/运行的批次不允许剪除 |
 
 ## 已知限制（不是 bug）
 
+- 主动压缩（0.7.10）只减小模型上下文、不删事件日志；需要 agent 空闲才能压，运行中的分支由 DSH 自带压力压缩处理（无法强压）；缺少 `compaction`/`tokenMeter` 服务时静默跳过；无跨进程压缩协调；`proactiveCompact:'off'` 不影响任务包/POLICY 文案。
 - 默认关闭，**每个新对话都要先开一次**。
 - 权限继承是**派发时快照**：之后改自己的权限不会回溯影响已派出的分支；继承规则只收窄不放大。
 - 审批系统 Toast 依赖 `@local/dsh-desktop-kit` 的 `notify` 工具（Windows；默认 `approvalNotify:true` 可关）；非 Windows、未装/禁用 desktop-kit、`notify:false` 或系统专注助手/通知设置下可能无声/不显示，best-effort 不影响审批；每个审批只在 pending 建立时发一次。
@@ -105,16 +107,17 @@ npm test
 
 ```
 smoke: 10 checks passed
-verify-model: 120 checks passed
+verify-model: 121 checks passed
 verify-skills: 38 checks passed
 verify-lead-guard: 12 checks passed
+verify-compact: 23 checks passed
 verify-host: 101 checks passed
 verify-queue: 51 checks passed
 verify-bridge: 47 checks passed
 verify-resilience: 115 checks passed
 ```
 
-合计 **494** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
+合计 **518** 项。上架审计：`plugin_audit` **47/47**（npm 已发布、仓库已建，0 阻塞 0 建议）。文档：`README.md`、`docs/DETAIL.md`、`docs/DESIGN.md`、`docs/INTERNAL-TEST.md`、`CHANGELOG.md`。
 
 ## 报问题时请附上
 

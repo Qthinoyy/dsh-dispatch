@@ -152,6 +152,15 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 - 失败策略：缺少 0.4 workspace 接口（旧版 DSH）、无祖先 workspace、workspace 已删除、attach 抛错都静默退回 cwd-only 会话；分组是 best-effort，绝不让分支失败。旧批次尚未启动的排队分支在创建时会按同一规则补挂；已经存在的分支会话不回溯移动。
 - 测试：`verify-host` 85→89（子目录 cwd 创建并 attach；精确根目录仍走 `workspaceId` 且不重复 attach；attach 失败不阻断分支）；合计 **426** 全过。
 
+## 0.7.10 主动压缩（proactive compaction）
+
+- **问题**：DSH 自带压缩只在压力接近上限时触发（默认约 `min(W×0.9, W−32768)`，v0.4 起按 `agent/pre-step` 压力检查）；分发者与多次续派的分支仍会在阈值前累积大量旧历史，token 成本高、也更容易反复触顶。插件不改宿主压缩配置，只在更低压力点主动调用同一压缩服务。
+- **分发者触发**：`session/event` 的 `turn/end` → `readState().modes[sid] === true` → `scheduleDispatcherCompaction(sid)`（首试 400ms；busy 时 1500ms/3000ms 重试，最多 3 次；同会话 timer 去重）→ `tryProactiveCompact` 查 `ctx.get('compaction')`、`ctx.get('tokenMeter')`、`ctx.agents.get(sid)`，`shouldProactivelyCompact(contextPressure(agent.session), compactRatio(cfg))` 为真、agent 空闲（`runMaintenance` 可用）→ `compaction.compactNow(agent, signal)`；`AbortController` 120 秒超时。
+- **分支触发**：`dispatch_send` 重开已结算分支进入 `startBranchTask` 时，在入队续派 prompt 前 `void tryProactiveCompact(entry.sessionId)`：`compactNow` 同步进入 `runMaintenance` 维护期，prompt 经 `agent.followup` 排队并在压缩结束后由宿主自动唤醒（DSH 0.4 行为）；压缩失败/超时/无服务时续派照常进行。
+- **冷却与边界**：`compactAttempts` 内存表按 session 记录 `lastAt/inFlight`；`compactCooldownSeconds`（默认 60）只约束非 busy 尝试，busy 回滚 `lastAt` 以便重试；`0` 关闭冷却；`proactiveCompact:'off'` 关闭两处自动触发（任务包/POLICY 文案照旧）；只减小模型上下文，不改事件日志；运行中分支不强行中断。
+- **可观测**：`/dispatch status` 显示「主动压缩：开（上下文压力 ≥ 60% 时…）」或「关」；失败与缺服务静默，不写 state、不进 REPORT、不影响 collect/队列。
+- **测试**：`lib/compact.js` 纯策略 5 项 + `scripts/verify-compact.mjs` 18 项宿主接线（分发者超/低于阈值、冷却、busy 重试、模式关、分支续派前压缩顺序、任务包/POLICY、off 开关、无 compaction 服务）；`verify-model` 120→121；合计 **518** 全过。
+
 ## 0.7.9 分发者轻量协调守卫（lead guard）
 
 - **问题**：分发者主会话自己做了大量重活（读文件、跑命令、反复项目审计），加上高频 status/wait 轮询，导致主会话日志/上下文快速膨胀；分支本身不会把历史倒进来，但主会话自己的执行历史会。

@@ -1,7 +1,7 @@
 {
   "name": "@ouyangqiusheng/dsh-dispatch",
-  "version": "0.7.9",
-  "description": "Greedy foreman: batch tasks across independent conversations — depends_on, approval toasts, gap reports, diagnostics, token stats, subagent counts, self-growth skills, lead guard, wait, task board.",
+  "version": "0.7.10",
+  "description": "Greedy foreman: batch tasks across conversations — depends_on, approval toasts, gap reports, diagnostics, tokens, subagent counts, self-growth skills, lead guard, proactive compaction, wait, board.",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -48,7 +48,7 @@
     "client.js"
   ],
   "scripts": {
-    "test": "node test/smoke.mjs && node scripts/verify-model.mjs && node scripts/verify-skills.mjs && node scripts/verify-lead-guard.mjs && node scripts/verify-host.mjs && node scripts/verify-queue.mjs && node scripts/verify-bridge.mjs && node scripts/verify-resilience.mjs"
+    "test": "node test/smoke.mjs && node scripts/verify-model.mjs && node scripts/verify-skills.mjs && node scripts/verify-lead-guard.mjs && node scripts/verify-compact.mjs && node scripts/verify-host.mjs && node scripts/verify-queue.mjs && node scripts/verify-bridge.mjs && node scripts/verify-resilience.mjs"
   },
   "engines": {
     "dsh": ">=0.3.0-rc.1 <5.0.0-0"

@@ -39,6 +39,9 @@ ok('payload tells branches how to request one escalation after a sandbox denial'
 ok('payload allows escalation without waiting for extra user permission', payload.includes('无需等用户额外指示') && payload.includes('APPROVAL_REJECTED'))
 ok('payload requires lowercase enums', payload.includes('逐字小写'))
 ok('payload asks branches to proactively report reusable skills', payload.includes('"skills"') && payload.includes('主动上报') && payload.includes('可复用能力'))
+ok('payload carries context discipline and compaction checkpoint guidance',
+  payload.includes('## 上下文纪律') && payload.includes('摘要检查点')
+  && payload.includes('task.md、result.json 和磁盘文件为准') && payload.includes('不要把整份日志或整文件内容贴进对话'))
 
 const skilledPayload = buildTaskPayload({
   dispatchId: 'd1', branch: 'b2', total: 1, goal: '校验 UFW 固件 CRC32', reportPath: 'r',

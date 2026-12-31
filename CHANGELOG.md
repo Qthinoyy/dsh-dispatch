@@ -1,5 +1,14 @@
 # 更新记录
 
+## 0.7.10
+
+- **主动压缩（分发者）**：新增 `lib/compact.js` 纯策略与宿主接线。分发模式开启的会话在 `turn/end` 后，若 `ctx.tokenMeter.contextPressure()` 的 `pressureTokens/contextWindow` ≥ `compactRatio`（默认 0.6，0.2–0.95），在 agent 空闲时调用 `ctx.compaction.compactNow(agent, signal)` 折掉较早历史；忙碌自动重试（400ms/1500ms/3000ms，最多 3 次），同会话按 `compactCooldownSeconds`（默认 60）冷却，120 秒超时，失败/缺服务静默；不改变 state、队列与 collect。
+- **空闲分支续派前压缩**：`dispatch_send` 重开已结算分支时，在入队续派 prompt 前按同一阈值压缩其旧历史（`runMaintenance` 维护期内 prompt 排队并在压缩完成后自动唤醒）；压缩失败/超时照常续派。
+- **任务包上下文纪律**：任务包新增「## 上下文纪律」（中间产物/结论写盘、不要把整份日志贴进对话、遇到压缩摘要以 `task.md`/`result.json`/磁盘为准、完成即写结果并回执）；POLICY 增加分发者主动收口与运行中分支收敛提醒。
+- **配置/可见**：新增 `proactiveCompact`（默认 `auto`；`off` 只关两处自动压缩）、`compactRatio`（0.6）、`compactCooldownSeconds`（60）；`/dispatch status` 显示主动压缩开关与阈值。压缩只减小模型上下文、不删事件日志；运行中分支由 DSH 自带压力压缩处理。
+- **测试**：新增 `scripts/verify-compact.mjs` 23 项（纯策略 5 + 宿主接线 18）；`verify-model` 120→121；全量 smoke 10 / model 121 / skills 38 / lead-guard 12 / compact 23 / host 101 / queue 51 / bridge 47 / resilience 115 = **518** 全过；解包复跑通过。
+- **文档/发布**：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 同步 0.7.10 与 518 项；package description 更新（含 proactive compaction，≤200 字符）；dist 内部测试说明同步。
+
 ## 0.7.9
 
 > 分发者轻量协调守卫（lead guard）：把“分发者只做拆解/派发/改派/收集/汇报，重读/跑命令/审计交给分支或子代理”做成默认 POLICY 强建议 + 可配置的硬拦截。

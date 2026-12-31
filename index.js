@@ -41,6 +41,12 @@ import {
   selectSkills,
 } from './lib/skills.js'
 import { leadGuardDenial } from './lib/lead-guard.js'
+import {
+  compactCooldownMs,
+  compactRatio,
+  proactiveCompactOn,
+  shouldProactivelyCompact,
+} from './lib/compact.js'
 
 export const name = 'dsh-dispatch'
 export const inject = ['tools', 'systemPrompt', 'commands', 'sessionController', 'workspaceRegistry', 'workingDirectory', 'agents', 'connection']
@@ -60,6 +66,9 @@ const DEFAULTS = {
   skillsMaxPerScope: 200,
   skillsTtlDays: 90,
   leadGuard: 'block',
+  proactiveCompact: 'auto',
+  compactRatio: 0.6,
+  compactCooldownSeconds: 60,
   reservedPaths: ['package.json', 'cordis.patch.yml', 'pnpm-lock.yaml', 'package-lock.json', 'CHANGELOG.md', '.gitignore'],
 }
 
@@ -294,6 +303,75 @@ export function apply(ctx, config = {}) {
   // Look services up at the point of use: a plugin composed earlier may already
   // be active while these optional services are still registering.
   const service = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined)
+  // Proactive compaction: fold idle history before the host's own pressure
+  // threshold. The dispatcher is compacted after a turn ends; reopened branches
+  // are compacted while idle before their queued continuation starts. Host
+  // services are optional (older DSH or minimal hosts simply skip) and every
+  // failure is swallowed so dispatch never depends on compaction.
+  const compactPercent = () => Math.round(compactRatio(cfg) * 100)
+  const compactAttempts = new Map() // sessionId -> { lastAt, inFlight }
+  const tryProactiveCompact = async (sessionId) => {
+    if (!proactiveCompactOn(cfg)) return 'disabled'
+    const compaction = service('compaction')
+    const tokenMeter = service('tokenMeter')
+    if (compaction === undefined || compaction === null || typeof compaction.compactNow !== 'function') return 'unavailable'
+    if (tokenMeter === undefined || tokenMeter === null || typeof tokenMeter.contextPressure !== 'function') return 'unavailable'
+    let agent
+    try {
+      agent = ctx.agents && typeof ctx.agents.get === 'function' ? ctx.agents.get(sessionId) : undefined
+    } catch {
+      agent = undefined
+    }
+    if (agent === undefined || agent === null || agent.session === undefined || agent.session === null) return 'unavailable'
+    if (typeof agent.runMaintenance !== 'function') return 'unavailable'
+    let pressure
+    try {
+      pressure = tokenMeter.contextPressure(agent.session)
+    } catch {
+      return 'unavailable'
+    }
+    if (!shouldProactivelyCompact(pressure, compactRatio(cfg))) return 'below-threshold'
+    const now = Date.now()
+    const prior = compactAttempts.get(sessionId)
+    if (prior !== undefined && prior.inFlight) return 'busy'
+    if (prior !== undefined && now - prior.lastAt < compactCooldownMs(cfg)) return 'cooldown'
+    const record = { lastAt: now, inFlight: true }
+    compactAttempts.set(sessionId, record)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 120000)
+    if (typeof timer.unref === 'function') timer.unref()
+    try {
+      const result = await compaction.compactNow(agent, controller.signal)
+      return result === undefined || result === null ? 'no-range' : 'compacted'
+    } catch (error) {
+      if (error && error.code === 'busy') {
+        // Not idle yet or active maintenance: do not burn the cooldown so a
+        // delayed retry from the dispatcher schedule can still succeed.
+        record.lastAt = prior === undefined ? 0 : prior.lastAt
+        return 'busy'
+      }
+      return 'failed'
+    } finally {
+      clearTimeout(timer)
+      record.inFlight = false
+    }
+  }
+  const compactTimers = new Map()
+  const scheduleDispatcherCompaction = (sessionId, attempt = 0) => {
+    if (!proactiveCompactOn(cfg)) return
+    if (readState().modes[sessionId] !== true) return
+    if (compactTimers.has(sessionId)) return
+    const delay = attempt === 0 ? 400 : (attempt === 1 ? 1500 : 3000)
+    const timer = setTimeout(() => {
+      compactTimers.delete(sessionId)
+      if (readState().modes[sessionId] !== true) return
+      tryProactiveCompact(sessionId).then((status) => {
+        if (status === 'busy' && attempt < 2) scheduleDispatcherCompaction(sessionId, attempt + 1)
+      }).catch(() => {})
+    }, delay)
+    if (typeof timer.unref === 'function') timer.unref()
+    compactTimers.set(sessionId, timer)
+  }
   // Tool outputs are validated as lossless JSON by the host: never emit
   // undefined, NaN or Infinity from a return object.
   const finiteNumber = (value) => {
@@ -739,6 +817,10 @@ export function apply(ctx, config = {}) {
           settleBranch(dispatchId, branchName, 'failed', 'queued continuation carried no message')
           return false
         }
+        // The reopened branch is idle now: fold its older history while the
+        // queued continuation waits behind maintenance (prompt admission stays
+        // FIFO; unavailable or failed compaction simply lets it proceed).
+        void tryProactiveCompact(entry.sessionId).catch(() => {})
         // Enqueue every queued message now, in order, before awaiting any of
         // them: a new dispatch_send that arrives while the first prompt is in
         // flight then queues behind all of them instead of jumping the line.
@@ -1092,6 +1174,9 @@ export function apply(ctx, config = {}) {
     if (!event || event.type !== 'turn/end') return
     const sid = session && (session.id !== undefined ? session.id : (session.header && session.header.id))
     if (typeof sid !== 'string') return
+    // Dispatcher sessions: once this turn has settled, fold older history when
+    // its context pressure is already above the proactive ratio.
+    if (readState().modes[sid] === true) scheduleDispatcherCompaction(sid)
     for (const dispatch of Object.values(readState().dispatches)) {
       if (!Array.isArray(dispatch.branches)) continue
       for (const entry of dispatch.branches) {
@@ -2591,6 +2676,7 @@ export function apply(ctx, config = {}) {
       lines.push(copy.statusLine(item.id, branches, item.status || 'running'))
     }
     if (mine.length > 3) lines.push(copy.statusMore(mine.length - 3))
+    lines.push(copy.statusCompact(proactiveCompactOn(cfg), compactPercent()))
     lines.push(copy.statusFile(statePath()))
     lines.push(copy.statusHint)
     return lines.join('\n')
