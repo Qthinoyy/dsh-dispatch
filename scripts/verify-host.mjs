@@ -142,7 +142,7 @@ const ctx = {
       const real = fs.realpathSync.native(target)
       return real === fs.realpathSync.native(work) ? fakeWorkspace : undefined
     },
-    async resolveBySession(id) { return id === 'sess-A' ? fakeWorkspace : undefined },
+    resolveBySession(id) { return id === 'sess-A' ? fakeWorkspace : undefined },
     get(id) { return id === 'ws-1' ? fakeWorkspace : undefined },
     list() { return [fakeWorkspace] },
     environments: {
@@ -496,7 +496,6 @@ const lastRecord = Object.values(readSaved().dispatches).pop()
 const failedBranch = lastRecord.branches.find(b => b.branch === 'b2')
 ok('failing spawn records the branch failed', failedBranch.state === 'settled' && failedBranch.outcome === 'failed')
 
-/* corrupt state file degrades instead of throwing */
 /* nested cwd: branch Session keeps its subdirectory cwd but is attached to the containing workspace */
 const beforeNested = calls.created.length
 const attachmentsBefore = workspaceAttachments.length
@@ -523,6 +522,55 @@ attachThrowsFor = null
 ok('attach failure does not fail or block the branch', attachFailedSpawn.branches[0].state === 'running'
   && attachFailedSpawn.branches[0].session_id === `s-${beforeAttachFailure + 1}`
   && !workspaceAttachments.includes(attachFailedSpawn.branches[0].session_id))
+
+/* self-growth: branches report reusable skills; collect harvests them and later briefs reuse them */
+fs.mkdirSync(path.join(work, 'tools'), { recursive: true })
+const skillArtifact = path.join(work, 'tools', 'ufw_check.py')
+fs.writeFileSync(skillArtifact, '# ufw crc32 check\n', 'utf8')
+const skillSpawn = await tool('dispatch_spawn').execute({
+  tasks: [{ title: 'UFW 固件 CRC32 校验', goal: '检查 UFW 固件 CRC32 与 MCU 版本字段', write_scopes: ['tools'] }],
+}, exec())
+const skillResultPath = path.join(skillSpawn.root, 'b1', 'result.json')
+fs.mkdirSync(path.dirname(skillResultPath), { recursive: true })
+fs.writeFileSync(skillResultPath, JSON.stringify({
+  branch: 'b1', status: 'done', target: 'unchanged', summary: '完成校验', files: ['tools/ufw_check.py'], open: [],
+  skills: [
+    { name: 'ufw-crc32-check', kind: 'script', summary: 'UFW 固件 CRC32 校验脚本', when: '修改 UFW 镜像后', path: 'tools/ufw_check.py', tags: ['ufw', 'crc32', '固件'] },
+    '先核对 MCU 版本字段再合并固件',
+    { name: 'bad-empty', summary: '' },
+    { name: 'escape-path', kind: 'method', summary: '越界路径测试', when: '测试', path: '../outside.txt' },
+  ],
+}), 'utf8')
+const skillCollect = await tool('dispatch_collect').execute({ dispatch_id: skillSpawn.dispatch_id }, exec())
+ok('collect harvests reported skills into the workspace ledger', skillCollect.skills.enabled === true && skillCollect.skills.added === 3
+  && skillCollect.skills.skipped === 1 && skillCollect.skills.scope_total === 3 && skillCollect.skills.saved === true)
+ok('collect summary reports harvested skills', skillCollect.summary.includes('可复用技能 +3'))
+const skillLedgerPath = path.join(home, 'storages', 'dsh-dispatch', 'skills.json')
+const ledgerAfterSkill = JSON.parse(fs.readFileSync(skillLedgerPath, 'utf8'))
+const skillScope = ledgerAfterSkill.scopes['ws:ws-1']
+ok('ledger stores normalized skills in the workspace scope', Array.isArray(skillScope?.skills) && skillScope.skills.length === 3
+  && skillScope.skills.some(item => item.name === 'ufw-crc32-check' && item.kind === 'script' && item.path === 'tools/ufw_check.py')
+  && skillScope.skills.some(item => item.summary === '先核对 MCU 版本字段再合并固件'))
+ok('escape path is dropped while the method remains', skillScope.skills.some(item => item.name === 'escape-path' && item.path === undefined))
+ok('collect report has a reusable skills section', fs.readFileSync(skillCollect.report_path, 'utf8').includes('## 可复用能力')
+  && fs.readFileSync(skillCollect.report_path, 'utf8').includes('[script] ufw-crc32-check'))
+const skillCollectAgain = await tool('dispatch_collect').execute({ dispatch_id: skillSpawn.dispatch_id }, exec())
+ok('repeated collect is idempotent (no duplicate skills)', skillCollectAgain.skills.added === 0 && skillCollectAgain.skills.updated === 0
+  && skillCollectAgain.skills.unchanged === 3 && skillCollectAgain.skills.scope_total === 3)
+
+const skillNext = await tool('dispatch_spawn').execute({
+  tasks: [{ title: 'UFW CRC32 校验回归', goal: '再次检查 UFW 固件 CRC32 与 MCU 版本字段', write_scopes: ['tools'] }],
+}, exec())
+const skillNextBrief = fs.readFileSync(path.join(skillNext.root, 'b1', 'task.md'), 'utf8')
+ok('later branch brief injects the relevant learned capability with its artifact path',
+  skillNextBrief.includes('## 可复用能力') && skillNextBrief.includes('[script] ufw-crc32-check')
+  && skillNextBrief.includes('UFW 固件 CRC32 校验脚本') && skillNextBrief.includes(fs.realpathSync.native(skillArtifact)))
+ok('irrelevant capability is not injected into the new brief', !skillNextBrief.includes('escape-path'))
+const ledgerAfterUse = JSON.parse(fs.readFileSync(skillLedgerPath, 'utf8'))
+ok('injected capability reference count increases', ledgerAfterUse.scopes['ws:ws-1'].skills.find(item => item.name === 'ufw-crc32-check').uses === 1)
+const skillsCommand = cmd('dispatch').handler({ rawInput: 'skills UFW', agent: agentA })
+ok('slash command lists matching reusable capabilities', skillsCommand.kind === 'success' && skillsCommand.text.includes('可复用能力库')
+  && skillsCommand.text.includes('ufw-crc32-check') && skillsCommand.text.includes('已参考 1 次'))
 
 /* corrupt state file degrades instead of throwing */
 fs.writeFileSync(statePath, 'null', 'utf8')

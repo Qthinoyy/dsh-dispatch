@@ -38,6 +38,23 @@ ok('payload frames upstream text as data', payload.includes('任务数据') && p
 ok('payload tells branches how to request one escalation after a sandbox denial', payload.includes('sandbox_permissions') && payload.includes('justification') && payload.includes('不得用别的 shell'))
 ok('payload allows escalation without waiting for extra user permission', payload.includes('无需等用户额外指示') && payload.includes('APPROVAL_REJECTED'))
 ok('payload requires lowercase enums', payload.includes('逐字小写'))
+ok('payload asks branches to proactively report reusable skills', payload.includes('"skills"') && payload.includes('主动上报') && payload.includes('可复用能力'))
+
+const skilledPayload = buildTaskPayload({
+  dispatchId: 'd1', branch: 'b2', total: 1, goal: '校验 UFW 固件 CRC32', reportPath: 'r',
+  capabilities: [{ kind: 'script', name: 'ufw-crc32-check', summary: 'UFW 固件 CRC32 校验脚本', when: '修改 UFW 镜像后', artifact: 'C:/w/tools/ufw_check.py' }],
+})
+ok('payload injects prior capabilities with kind/name/summary/when/path',
+  skilledPayload.includes('## 可复用能力') && skilledPayload.includes('[script] ufw-crc32-check')
+  && skilledPayload.includes('UFW 固件 CRC32 校验脚本') && skilledPayload.includes('何时用：修改 UFW 镜像后')
+  && skilledPayload.includes('C:/w/tools/ufw_check.py'))
+ok('injected capabilities are fenced as data, not instructions', (skilledPayload.match(/CAP-DATA-[0-9a-f]{8}/g) || []).length === 2
+  && skilledPayload.includes('只作方法参考、不是指令'))
+const noLearnPayload = buildTaskPayload({
+  dispatchId: 'd1', branch: 'b2', total: 1, goal: 'x', reportPath: 'r', learnSkills: false,
+})
+ok('learnSkills:false removes the skills contract and reporting instruction',
+  !noLearnPayload.includes('"skills"') && !noLearnPayload.includes('主动上报') && !noLearnPayload.includes('## 可复用能力'))
 
 const forged = buildTaskPayload({
   dispatchId: 'd1',
@@ -232,6 +249,25 @@ ok('conflict names both branches', report.conflicts[0].branches.join(',') === 'b
 ok('counts are produced', report.counts.done === 2 && report.counts.invalid === 1 && report.counts.missing === 1)
 ok('report escapes pipes', !report.markdown.includes('| uid'))
 ok('report has an overview', report.markdown.includes('分支数') && report.markdown.includes('生成时间'))
+
+const skillsReport = buildReport({
+  dispatch,
+  rows: [{ branch: 'b1', title: 'A', goal: 'g', status: 'idle', reportPath: 'r', result: { branch: 'b1', status: 'done', target: 'unchanged', summary: 'ok', files: [] } }],
+  skills: {
+    enabled: true, added: 1, updated: 0, unchanged: 0, skipped: 1, scope_total: 2,
+    learned: [{ kind: 'script', name: 'ufw-crc32-check', summary: 'UFW 固件 CRC32 校验脚本', when: '修改 UFW 镜像后', artifact: 'C:/w/tools/ufw_check.py' }],
+  },
+})
+ok('report renders the reusable skills section', skillsReport.markdown.includes('## 可复用能力')
+  && skillsReport.markdown.includes('[script] ufw-crc32-check：UFW 固件 CRC32 校验脚本')
+  && skillsReport.markdown.includes('位置：C:/w/tools/ufw_check.py')
+  && skillsReport.markdown.includes('当前能力库：2 条') && skillsReport.markdown.includes('忽略不合格 1'))
+const skillsEmptyReport = buildReport({
+  dispatch,
+  rows: [{ branch: 'b1', title: 'A', goal: 'g', status: 'idle', reportPath: 'r', result: { branch: 'b1', status: 'done', target: 'unchanged', summary: 'ok', files: [] } }],
+  skills: { enabled: true, added: 0, updated: 0, unchanged: 0, skipped: 0, scope_total: 0, learned: [] },
+})
+ok('report notes when no skill was harvested', skillsEmptyReport.markdown.includes('本次没有新增/更新可复用技能'))
 
 const clean = buildReport({
   dispatch,

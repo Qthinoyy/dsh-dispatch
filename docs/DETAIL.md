@@ -27,7 +27,7 @@
 | `dispatch_wait` | 阻塞等待某批全部分支结算（默认 30 秒、最长 300 秒）；返回 `settled`/`timed_out`、当前看板与逐支状态，已结算批次立即返回；不取消分支；等到结算时结果随 `dispatch_wait` 返回，不再另发一条汇总消息（超时则后续照常回流） |
 | `dispatch_send` | 往某一支投话：`queue` 等当前轮结束，`steer` 立刻纠偏；发给**已结算**分支会**重开批次**（重占并发、重置汇总） |
 | `dispatch_cancel` | 停某一支当前轮（排队消息保留）；也能取消排队未开工或因续派等位的分支（`cancelled_by_user`） |
-| `dispatch_collect` | 汇总：读结果文件 + 运行时状态 + 失败原因/分类 + Token 合计，产出 `REPORT.md` 与缺口/写冲突/遗留清单；输出含 `tokens`/`agents`/`window`/`counts`（10 桶，含 `failed`）；摘要「失败 N」、`REPORT.md`「结果统计」与回流摘要同源（`countRows`，0.7.4）；逐支「遗留」兼容字符串/数组 `open`；`REPORT.md` 逐支 failed 标「失败（运行时；…）」 |
+| `dispatch_collect` | 汇总：读结果文件 + 运行时状态 + 失败原因/分类 + Token 合计，产出 `REPORT.md` 与缺口/写冲突/遗留清单；输出含 `tokens`/`agents`/`window`/`counts`（10 桶，含 `failed`）/`skills`（0.7.8 收获结果）；摘要「失败 N」、`REPORT.md`「结果统计」与回流摘要同源（`countRows`，0.7.4）；逐支「遗留」兼容字符串/数组 `open`；`REPORT.md` 逐支 failed 标「失败（运行时；…）」 |
 | `dispatch_archive` | 把整批分支从侧栏归档（不停止它们，无反归档） |
 
 ### 并发队列与批次回流
@@ -89,10 +89,12 @@
   "target": "unchanged | changed | aborted",
   "summary": "一到三句话",
   "files": ["改过的文件"],
-  "open": ["没解决的问题"]
+  "open": ["没解决的问题"],
+  "skills": [{"name": "可复用方法/脚本短名", "kind": "method|script|skill|template|pitfall|check", "summary": "一句话说明能做什么", "when": "何时适用", "path": "可选：本任务目录内可复用文件的相对路径", "tags": ["关键词"]}]
 }
 ```
 
+- `skills`（0.7.8 起，可选但鼓励）：分支主动上报本次真正验证过、可复用的方法/脚本/模板/踩坑（最多 3 条）；`path` 必须在本任务目录内且存在；无效/越界条目被忽略，不影响结果有效性。
 - `target` 是汇总的降级开关：用户在分支里改了目标，它自己写 `changed`，汇总就把这一支记成“改向、原目标不计入完成”。
 - `status` 必须在白名单内（大小写不敏感，会被归一），`done` / `partial` 还必须有非空 `summary`；`target` 缺省按 `unchanged`。不合格的记为 `invalid-result` 缺口，**不算完成**。
 - 0.7.2 起：`dispatch_collect` 摘要新增「失败 N」并返回 `counts`（含 `failed`）；`REPORT.md` 新增「结果统计」节，逐支 failed 标「失败（运行时；…）」只计 failed，hung/unknown/stalled/aborted/blocked 与 done/partial 冲突才计 partial + `runtime-downgrade`（逐支判定与缺口照常）；`open` 同时接受字符串或字符串数组，逐支「遗留」与「遗留事项」都会渲染（空/空白忽略）。
@@ -124,6 +126,7 @@
 - 审批生命周期（0.7.2）：pending 审批只在本进程有活等待者且未超时时阻塞 reconcile；正常超时只让审批请求返回 `cancelled`/`timeout`（不强行 cancel 分支）；重载/重启遗留的无等待者 pending 被 sweep 标 `expired`/`timeout`，对应 running 分支先结算 `cancelled` 再异步 best-effort cancel（释放槽位、依赖者 `dependency_cancelled`、不阻塞 pump）；已结算/已删除分支旧卡不再放行 `allowed-once`，null/坏记录 refused。
 - **0.7.4 卫生版**：超时配置有限化并夹取 0.05–604800 秒（非法/0/NaN/Infinity→900，提示按实际值，<1 秒显示毫秒）；`cards.record` 同步 throw 与 Promise rejection 都兜底；顶层 approvals 数组/null/字符串被 sweep 归一为 `{}` 且看板不显示幽灵 pending；`boardData.result.open` 用 `openItemsOf` 统计（字符串计 1、空白忽略）；同一分支 session 的 prompt 串行化——重开 drain 先一次性入链全部 `pendingSends`，新的 `dispatch_send` 排后不插队（L4）；`dispatch_send` 直投失败/`dispatch_cancel` 抛错时还原乐观改动的批次/分支字段（L6）；`countRows` 同时供 `dispatch_collect.counts`、`REPORT.md`「结果统计」与结算回流摘要使用，`runtime-downgrade` 文案不再提 failed；`verify-resilience` 增至 115（新增 approvals 数组、open、L4、L6、lossless JSON 断言），合计 **422**。
 - **0.7.7 workspace 归属**：`cwd` 精确等于 workspace 根目录时继续用 `workspaceId` 建会话（保留原路径）；`cwd` 是某 workspace 主目录的子目录时，`session.create` 走 cwd-only（保留子目录 cwd），创建后调用 `workspace.attachSession(branchSessionId)` 挂到包含它的最近祖先 workspace（优先调用者自己的 workspace），侧栏归入对应分组而不再显示「未分组」。找不到祖先 workspace、旧版 DSH 无该接口或 attach 失败时均自动退回原行为（best-effort，不影响任务）；修复前已创建的会话不会回溯移动。
+- **自愈自成长（0.7.8）**：分支完成后在 `result.json` 的 `skills` 主动上报可复用能力；`dispatch_collect` 写报告时自动收获（只收 done + 未改向；校验/丢弃坏项；同名原地更新；幂等；`$DSH_HOME/storages/dsh-dispatch/skills.json`，按 workspace/cwd scope；默认 200 条/scope、90 天 TTL；坏文件 `.corrupt-*` 后重建）。后续分支按 `title+goal+acceptance` 相关性从同 scope 能力库选最多 5 条注入任务包（含校验过的 artifact 路径；不相关不注入；无能力零注入；累加 uses）；`dispatch_collect` 摘要/REPORT 增「可复用能力」节并返回 `skills`；`/dispatch skills [关键词]` 可查看；`skillsEnabled:false` 全关。能力只是可参考的提示文本，不自动执行、不替代验证。
 - 建批与报告（0.7.2）：`dispatch_spawn` 先创建批次目录再写 state，`mkdir` 失败不会留下孤儿 `running` 批次（L5）；collect 摘要新增「失败 N」并返回 `counts`（含 `failed`），`REPORT.md` 增「结果统计」节、failed 行标「失败（运行时；…）」只计 failed（hung/unknown/stalled/aborted/blocked + done/partial 才计 partial），逐支「遗留」支持字符串与字符串数组 `open`（L8）；`GET api/dispatch-board.data` 走宿主 owner 鉴权（非 owner 401/403），但对 owner 全局只读可见（L10，见安全边界）。
 - `cwd` 是整次调用的单个参数；要给不同目录只能分多次派发。没有 worktree 隔离与自动 merge（`collect` 给实测 diff 与冲突清单，合并手工做）。
 - 人工介入/过时结果的检测只看最近 `eventWindowMessages` 条对话消息窗口（默认 60、可配 20–300）；更早的插话可能滚出窗口，窗口截断会显式提示；`result-stale` 仍看最近回合/消息。

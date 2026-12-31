@@ -1,5 +1,16 @@
 # 更新记录
 
+## 0.7.8
+
+> 自愈自成长：分支完成后主动上报可复用能力 → 插件收进本地能力库 → 后续同工作区任务按相关性自动复用，减少重复读文件/重复验证/重复审计，降低重复 token 消耗。
+
+- **结果契约新增 `skills`**：任务包要求/鼓励每个分支在 `result.json` 中上报 0–3 条可复用能力（`name/kind/summary/when/path?/tags?/evidence?`，`kind` ∈ method|skill|script|template|pitfall|check；也接受字符串按 method）；`path` 必须是任务目录内确实存在的可复用脚本/模板相对路径；无效条目被忽略，不影响结果有效性。`skillsEnabled:false` 时连字段/说明/注入一起关闭。
+- **collect 自动收获（自愈）**：新增 `lib/skills.js`；`dispatch_collect` 写报告时只收获 done 且目标未改向分支的 `skills`；校验名称/文本/标签/路径（越界/不存在/绝对路径/超 2MiB 丢弃 path 保留方法）；同名大小写不敏感原地更新并刷新来源/时间（自愈覆盖），重复 collect 幂等；坏条目只计 `skipped` 绝不使 collect 失败；默认每 scope 200 条、TTL 90 天；写入 `$DSH_HOME/storages/dsh-dispatch/skills.json`，scope 优先 workspaceId/groupWorkspaceId，否则真实 cwd；损坏/超大 ledger 自动改名 `.corrupt-<时间戳>` 后重建（自愈），临时文件+rename 落盘。
+- **按需注入（提效）**：`startBranchTask` 给新分支构建任务包时，按该支 `title+goal+acceptance` 与能力库（同 scope）做英文 token + 中文 bigram 相关性匹配，仅命中项参与排序（同 cwd 略加权），最多注入 `skillsMaxInject` 条（默认 5、上限 12）到「## 可复用能力」小节，含 kind/name/summary/when 与校验过的 artifact 绝对路径；不相关/库为空时不注入零额外文本；提示明确“先核对适用性、不适用忽略、不复述清单”。被注入条目 `uses++`，供查看与保留排序。
+- **可观测/配置**：`dispatch_collect` 返回 `skills`（enabled/harvested/added/updated/unchanged/skipped/scope_total/saved/learned/error?），摘要仅在有收获时追加“可复用技能 +A/更新 U（库 N 条）”；`REPORT.md` 新增「## 可复用能力」；`/dispatch skills [关键词]` 查看当前工作区能力库；新配置 `skillsEnabled`（默认 true）、`skillsMaxInject`（5）、`skillsMaxPerScope`（200）、`skillsTtlDays`（90）；不联网、不自动执行/安装能力、不替代验证；已有批次不回溯变动（下次 collect 时按其 result.skills 自然收获）。
+- **测试**：新增 `scripts/verify-skills.mjs` 38 项（scope/规范化/路径越界/收获条件/同名更新/TTL/上限/相关性/cwd 加权/uses/损坏自愈/持久化）；`verify-model` 114→120（任务包 skills 契约与能力注入、REPORT 能力节）；`verify-host` 89→99（collect 收获与幂等、下一分支任务包注入及路径、uses、/dispatch skills 命令）；smoke 10 / model 119 / skills 38 / host 99 / queue 51 / bridge 47 / resilience 115 = **480** 全过。
+- **文档**：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 同步 0.7.8 与 480 项；package description 加入 self-growth skills（185 字符 ≤200）；dist 内部测试说明同步。
+
 ## 0.7.7
 
 > 修复：DSH 0.4 下 `dispatch_spawn` 以 workspace 子目录作为 `cwd` 时，分支会话落入侧栏「未分组」。

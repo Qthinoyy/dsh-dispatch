@@ -83,9 +83,12 @@
   "target": "unchanged | changed | aborted",
   "summary": "一到三句话",
   "files": ["改过的文件"],
-  "open": ["没解决的问题"]
+  "open": ["没解决的问题"],
+  "skills": [{"name": "可复用方法/脚本短名", "kind": "method|script|skill|template|pitfall|check", "summary": "一句话说明能做什么", "when": "何时适用", "path": "可选：本任务目录内可复用文件的相对路径", "tags": ["关键词"]}]
 }
 ```
+
+`skills` 可选但鼓励上报（0.7.8 起）：只报本次真正验证过、后续同类任务可直接复用的方法/脚本/模板/踩坑，最多 3 条；`path` 必须是本任务工作目录内确实存在的文件相对路径；无效条目被忽略，不会让结果失效。
 
 `target` 是汇总的降级开关：用户在分支里改了目标，它自己最清楚，如实写 `changed`，汇总就会把这一支降级为缺口而不是静默算完成。
 
@@ -110,7 +113,7 @@
 - 超时（`approvalTimeoutSeconds` 默认 900 秒）、分支请求 abort → 等待中的审批请求返回 `cancelled`（正常超时记 `decision=timeout`，fail closed；**正常超时不会强行 cancel 分支**，分支随宿主后续 `turn/end` 收敛）。只有发起会话里的卡片能点；过期后再点得到失效状态；非本插件分支的审批请求交还宿主原生应答者。**生命周期与重载（0.7.2，M1）**：只有本插件进程内仍有活等待者且未超时的 pending 审批才阻塞 reconcile；插件重载/宿主重启后遗留的 pending 审批已无等待者，会被 sweep 标为 `expired` / `timeout`——**先把分支结算为 `cancelled`（释放 `maxWorkers`、依赖者 `dependency_cancelled`），再 best-effort 异步 cancel 会话**（先结算后 cancel，避免宿主 cancel 触发的 `turn/end(aborted)` 抢先改写结果；cancel 挂起/失败也不会阻塞 pump/spawn）。已结算/已删除分支上的旧卡点击按 `expired`/`timeout` 处理，不再放行 `allowed-once`；坏数据记录（null/数组等）直接拒绝。**0.7.3 补充**：已 `settled/done` 的分支之后即使会话仍有晚到活动（晚到消息、子代理通知或有人点进去续写），`dispatch_status`/`dispatch_collect` 仍按 `done`/`idle` 报告，不再翻回 `running`/`still-running`。
 - 卡片按钮由 `client.js` 注册的 `dispatch-approval` 卡片 body 渲染（0.3.1 起）；页面没刷新时可能只看到代码块，刷新页面即可。**0.7.2 起（M2）**：插件端的 `dispatch-approval` kind 改为通过 `ctx.inject` 延迟注册——即使 `actionCards` 服务晚于插件就绪，也会在服务可用时注册，不再因一次性抓取导致按钮点击无处理器、只能等超时；`cards.register`/`record` 抛错均被兜住，不影响审批桥启动。
 - **系统 Toast 提醒（0.6.0）**：审批一进入 pending，就通过宿主 **`notify`** 工具发一条 Windows 系统通知——和「黑心包工头」卡住时走的同一路（`@local/dsh-desktop-kit` 的 Toast）。标题 `贪心包工头 · 待审批（分支 b1）`，正文含工具、原因、审批 id、批次，并提示回到发起对话点「允许一次 / 拒绝」。best-effort：`notify` 未安装/被关闭/执行失败/抛错都不影响审批桥；默认开，`approvalNotify: false` 可关。注意专注助手/系统通知关闭时 Windows 可能不显示横幅，进程侧无法确认用户是否看到；只有 `approval/request` 被桥接时才发，不会每次轮询重复响。
-- 配置：`approvalBridge: true`（默认开）、`approvalTimeoutSeconds: 900`、`approvalNotify: true`（默认开）。
+- 配置：`approvalBridge: true`（默认开）、`approvalTimeoutSeconds: 900`、`approvalNotify: true`（默认开）；自愈自成长：`skillsEnabled: true`（默认开，false 同时关闭上报提示、能力库收获与注入）、`skillsMaxInject: 5`（每条任务包最多注入几条）、`skillsMaxPerScope: 200`、`skillsTtlDays: 90`。
 
 ## 安装
 
@@ -120,10 +123,10 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.7.7**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.8**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.7
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.8
 ```
 
 GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<https://github.com/Qthinoyy/dsh-dispatch/releases>
@@ -131,7 +134,7 @@ GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.7.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.8.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。
@@ -157,6 +160,10 @@ config:
   approvalBridge: true
   approvalTimeoutSeconds: 900
   approvalNotify: true
+  skillsEnabled: true
+  skillsMaxInject: 5
+  skillsMaxPerScope: 200
+  skillsTtlDays: 90
   stalledSeconds: 90
   hungSeconds: 300
   reservedPaths:
@@ -170,6 +177,18 @@ config:
 ```
 
 测试：包内自带 `test/` 与 `scripts/`，装好后在包目录跑 `npm test`。内部验收清单见包内 [docs/INTERNAL-TEST.md](docs/INTERNAL-TEST.md)（开发工作区 `dist/贪心的包工头-内部测试说明.md` 为同一份同步副本，不随 npm 包发布）。
+
+## 0.7.8 自愈自成长：分支完成后主动上报可复用能力
+
+> 目标：让子对话完成工作时顺手把本次沉淀的方法/脚本/踩坑报上来，插件收进本地能力库，后续同工作区的分支按任务相关性自动复用——少读文件、少重复验证、少走弯路，从而降低重复 token 消耗。
+
+- **主动上报（结果契约）**：任务包现在要求/鼓励分支在 `result.json` 的 `skills` 里上报 0–3 条可复用能力：`{name, kind: method|script|skill|template|pitfall|check, summary, when, path?, tags?, evidence?}`；也接受纯字符串（按 method 处理）。`path` 必须是本任务目录内确实存在的可复用脚本/模板文件；无效条目被忽略，不影响 `result.json` 的有效性。
+- **自动收获（collect 时）**：`dispatch_collect` 写报告时自动把 done 且目标未改向分支的 `skills` 收进能力库：只接收 `result.status === "done"` 且 `target !== "changed|aborted"` 的分支；校验名称/文本/标签/路径（越界、不存在或超 2 MiB 的路径会被丢弃，方法仍保留）；同名能力原地更新（自愈覆盖）；重复 collect 幂等；不合格条目只计入 `skipped`，**绝不让 collect 失败**。
+- **能力库位置与边界**：`$DSH_HOME/storages/dsh-dispatch/skills.json`（与 `state.json` 同目录；不联网）；scope 优先按 workspace id，无法取得时按规范化 cwd；默认每个 scope 最多 200 条、90 天未更新自动过期淘汰；文件损坏/超大时自动改名 `.corrupt-<时间戳>` 后重建（自愈）；写入用临时文件+rename。分支的历史 result 若原来没有 `skills` 字段，重新 collect 也不会凭空生成能力。
+- **按需注入（新分支开工时）**：`dispatch_spawn`/`dispatch_resume` 的每个分支任务包会根据该支的 `title + goal + acceptance` 做轻量相关性匹配（英文 token + 中文 bigram；同 workspace 才可见，cwd 相同/相近略加权），最多注入 `skillsMaxInject`（默认 **5**）条到任务包「可复用能力（历史沉淀，仅供适用时参考）」小节，含 kind/name/summary/when 与经过校验的 artifact 绝对路径；不相关的**不注入**，能力库为空时零额外注入；提示明确“先核对适用性，不要复述清单”。每次被注入会把该条 `uses` 加一，供查看。
+- **透明与查看**：`REPORT.md` 新增「## 可复用能力」节（本次收获/更新/未变/忽略/当前库大小 + 条目）；`dispatch_collect` 返回 `skills` 对象（`enabled/harvested/added/updated/unchanged/skipped/scope_total/saved/learned`）；`/dispatch skills [关键词]` 列出当前工作区的能力库（不带关键词按使用次数/最近更新列前 15 条）。`skillsEnabled: false` 关闭全部上报提示、收获与注入。
+- **安全边界**：能力只是给模型参考的提示文本，不自动执行、不自动安装、不替代验证；可能过时或被同名更新覆盖，分支必须先核对适用性。能力库只按 workspace/cwd 范围读取，不跨工作区注入。此特性不会修改正在运行的分支；对已存在批次只有在后续 `dispatch_collect` 时才会读取它们的 `result.json`。
+- **测试**：新增 `scripts/verify-skills.mjs` 38 项（规范化/路径越界/收获条件/去重自愈/TTL/上限/相关性选择/使用计数/损坏文件自愈/持久化）；`verify-model` 114→120（任务包注入与 skills 契约、REPORT 能力节）；`verify-host` 89→99（collect 收获、重复幂等、下一批任务包注入、/dispatch skills 命令）；合计 **480** 全过。
 
 ## 0.7.7 子目录 cwd 的 workspace 归属修复
 

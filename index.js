@@ -31,6 +31,15 @@ import {
 } from './lib/model.js'
 import { POLICY, POLICY_APPROVAL } from './lib/policy.js'
 import { pickLocale, strings } from './lib/i18n.js'
+import {
+  artifactOf,
+  bumpSkillUses,
+  harvestSkills,
+  loadSkillLedger,
+  saveSkillLedger,
+  scopeKeyFor,
+  selectSkills,
+} from './lib/skills.js'
 
 export const name = 'dsh-dispatch'
 export const inject = ['tools', 'systemPrompt', 'commands', 'sessionController', 'workspaceRegistry', 'workingDirectory', 'agents', 'connection']
@@ -45,6 +54,10 @@ const DEFAULTS = {
   approvalBridge: true,
   approvalTimeoutSeconds: 900,
   approvalNotify: true,
+  skillsEnabled: true,
+  skillsMaxInject: 5,
+  skillsMaxPerScope: 200,
+  skillsTtlDays: 90,
   reservedPaths: ['package.json', 'cordis.patch.yml', 'pnpm-lock.yaml', 'package-lock.json', 'CHANGELOG.md', '.gitignore'],
 }
 
@@ -240,6 +253,40 @@ export function apply(ctx, config = {}) {
   const cfg = Object.assign({}, DEFAULTS, config || {})
   cfg.eventWindowMessages = Math.min(300, Math.max(20, Math.floor(Number(cfg.eventWindowMessages) || 60)))
   const copy = strings(pickLocale(cfg))
+
+  // Self-growth ledger: durable capabilities reported by done branches and
+  // injected (relevance-filtered, bounded) into later task briefs.
+  const skillsEnabled = () => cfg.skillsEnabled !== false
+  const skillsFile = () => path.join(path.dirname(statePath()), 'skills.json')
+  const skillsLimit = () => Math.min(12, Math.max(0, Math.floor(Number(cfg.skillsMaxInject ?? 5))))
+  const skillsTtl = () => Math.min(3650, Math.max(1, Number(cfg.skillsTtlDays) || 90))
+  const skillsCap = () => Math.min(2000, Math.max(1, Math.floor(Number(cfg.skillsMaxPerScope) || 200)))
+  const skillScopeOf = (dispatch) => scopeKeyFor({
+    workspaceId: dispatch.workspaceId,
+    groupWorkspaceId: dispatch.groupWorkspaceId,
+    cwd: dispatch.cwd,
+  })
+  const capabilitiesForBranch = (dispatch, entry) => {
+    if (!skillsEnabled() || skillsLimit() === 0) return []
+    try {
+      const ledger = loadSkillLedger(skillsFile())
+      const scope = skillScopeOf(dispatch)
+      const query = [entry.title, entry.goal, entry.acceptance].filter(value => typeof value === 'string').join(' ')
+      const picked = selectSkills(ledger, { scope, cwd: dispatch.cwd, query, limit: skillsLimit(), now: Date.now(), ttlDays: skillsTtl() })
+      if (picked.length === 0) return []
+      const { ledger: bumped } = bumpSkillUses(ledger, scope, picked.map(item => item.name), Date.now())
+      saveSkillLedger(skillsFile(), bumped)
+      return picked.map(item => ({
+        kind: item.kind,
+        name: item.name,
+        summary: item.summary,
+        when: item.when,
+        artifact: item.artifact,
+      }))
+    } catch {
+      return []
+    }
+  }
 
   const isOn = agent => agent !== undefined && readState().modes[agent.id] === true
   // Look services up at the point of use: a plugin composed earlier may already
@@ -753,6 +800,7 @@ export function apply(ctx, config = {}) {
       }
       const root = dispatchRoot(dispatch)
       ensureInside(root, path.join(root, branchName))
+      const capabilities = capabilitiesForBranch(dispatch, entry)
       const payload = buildTaskPayload({
         dispatchId,
         branch: branchName,
@@ -765,6 +813,8 @@ export function apply(ctx, config = {}) {
         ownerLabel: dispatch.ownerSessionId,
         createdAt: new Date(dispatch.createdAt).toISOString(),
         team,
+        capabilities,
+        learnSkills: skillsEnabled(),
       })
       fs.writeFileSync(path.join(root, branchName, 'task.md'), payload, 'utf8')
       await ctx.sessionController.prompt({
@@ -2121,7 +2171,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'dispatch_collect',
     host: 'independent',
-    description: 'Collect one of this session\'s dispatches: read each branch result file plus its runtime state, then report gaps (missing, unreadable or invalid result, changed target, aborted, blocked, partial, stalled, hung, failed, waiting for approval, still running with an existing result, human intervention in the branch, result older than the latest message or turn) and write conflicts. Never counts an unreported, stale or still-running branch as done. Call it after every branch is terminal.',
+    description: 'Collect one of this session\'s dispatches: read each branch result file plus its runtime state, then report gaps (missing, unreadable or invalid result, changed target, aborted, blocked, partial, stalled, hung, failed, waiting for approval, still running with an existing result, human intervention in the branch, result older than the latest message or turn) and write conflicts. Never counts an unreported, stale or still-running branch as done. Also harvests reusable skills reported in done branches\' result.skills into a per-workspace capability ledger for later task briefs. Call it after every branch is terminal.',
     parameters: {
       dispatch_id: { type: 'string', description: 'Dispatch of this session; defaults to the most recent one.' },
       write_report: { type: 'boolean', description: 'Write REPORT.md next to the result files; defaults to true.' },
@@ -2142,6 +2192,7 @@ export function apply(ctx, config = {}) {
         agents: { type: 'object', required: true, additionalProperties: true, properties: {} },
         window: { type: 'object', required: true, additionalProperties: true, properties: {} },
         counts: { type: 'object', required: true, additionalProperties: true, properties: {} },
+        skills: { type: 'object', required: true, additionalProperties: true, properties: {} },
       },
     }),
     async execute(args, exec) {
@@ -2173,10 +2224,6 @@ export function apply(ctx, config = {}) {
       const reportPath = path.join(batchRoot, 'REPORT.md')
       const exists = fs.existsSync(batchRoot)
       const agentsSummary = subagentSummary()
-      const report = buildReport({
-        dispatch, rows, measure, rootMissing: !exists,
-        windowMessages: cfg.eventWindowMessages, agents: agentsSummary,
-      })
       const reason = args.write_report === false
         ? 'write_report:false'
         : !exists
@@ -2185,6 +2232,46 @@ export function apply(ctx, config = {}) {
             ? 'spawn-failed'
             : undefined
       const write = reason === undefined
+      let skillsInfo
+      if (write && skillsEnabled()) {
+        try {
+          const file = skillsFile()
+          const ledger = loadSkillLedger(file)
+          const scope = skillScopeOf(dispatch)
+          const hadScope = ledger.scopes !== undefined && ledger.scopes[scope] !== undefined
+          const outcome = harvestSkills(ledger, rows, {
+            dispatch, scope, now: Date.now(), maxPerScope: skillsCap(), ttlDays: skillsTtl(),
+          })
+          const saved = (hadScope || outcome.added + outcome.updated > 0) ? saveSkillLedger(file, outcome.ledger) : false
+          const learned = []
+          for (const item of outcome.learned.slice(0, 12)) {
+            const artifact = artifactOf(item)
+            learned.push({ kind: item.kind, name: item.name, summary: item.summary, when: item.when || '', ...(artifact ? { artifact } : {}) })
+          }
+          skillsInfo = {
+            enabled: true,
+            harvested: outcome.added + outcome.updated,
+            added: outcome.added,
+            updated: outcome.updated,
+            unchanged: outcome.unchanged,
+            skipped: outcome.skipped,
+            scope_total: outcome.scopeTotal,
+            saved,
+            learned,
+          }
+        } catch {
+          skillsInfo = { enabled: true, harvested: 0, added: 0, updated: 0, unchanged: 0, skipped: 0, scope_total: 0, saved: false, error: 'harvest-failed', learned: [] }
+        }
+      } else if (!skillsEnabled()) {
+        skillsInfo = { enabled: false, harvested: 0, added: 0, updated: 0, unchanged: 0, skipped: 0, scope_total: 0, saved: false, learned: [] }
+      } else {
+        skillsInfo = { enabled: true, harvested: 0, added: 0, updated: 0, unchanged: 0, skipped: 0, scope_total: 0, saved: false, learned: [] }
+      }
+      const report = buildReport({
+        dispatch, rows, measure, rootMissing: !exists,
+        windowMessages: cfg.eventWindowMessages, agents: agentsSummary,
+        skills: skillsInfo,
+      })
       if (write) {
         fs.mkdirSync(batchRoot, { recursive: true })
         fs.writeFileSync(reportPath, report.markdown, 'utf8')
@@ -2209,7 +2296,10 @@ export function apply(ctx, config = {}) {
       const caveatText = truncatedBranches.length > 0
         ? `；注意：事件窗口（最近 ${cfg.eventWindowMessages} 条消息）已截断：${truncatedBranches.join('、')}，更早的 Token/人工介入可能漏计`
         : ''
-      const summary = `${rows.length} 支：完成 ${counts.done}，部分 ${counts.partial}，阻塞 ${counts.blocked}，改向 ${counts.changed}，中止 ${counts.aborted}，无结果 ${counts.missing}，不合格 ${counts.invalid}，排队 ${counts.queued}，取消 ${counts.cancelled}，失败 ${counts.failed ?? 0}；缺口 ${report.gaps.length}，写冲突 ${report.conflicts.length}，遗留 ${report.followUps.items} 条（${report.followUps.branches} 支）${tokenText}${caveatText}`
+      const skillText = skillsInfo.enabled && skillsInfo.harvested > 0
+        ? `；可复用技能 +${skillsInfo.added}/更新 ${skillsInfo.updated}（库 ${skillsInfo.scope_total} 条）`
+        : ''
+      const summary = `${rows.length} 支：完成 ${counts.done}，部分 ${counts.partial}，阻塞 ${counts.blocked}，改向 ${counts.changed}，中止 ${counts.aborted}，无结果 ${counts.missing}，不合格 ${counts.invalid}，排队 ${counts.queued}，取消 ${counts.cancelled}，失败 ${counts.failed ?? 0}；缺口 ${report.gaps.length}，写冲突 ${report.conflicts.length}，遗留 ${report.followUps.items} 条（${report.followUps.branches} 支）${skillText}${tokenText}${caveatText}`
       return {
         dispatch_id: dispatch.id || '',
         report_path: write ? reportPath : '',
@@ -2223,6 +2313,18 @@ export function apply(ctx, config = {}) {
         agents: { active: agentsSummary.active, seen: agentsSummary.seen, by_branch: agentsSummary.by_branch },
         window: { messages: cfg.eventWindowMessages, truncated: truncatedBranches.length > 0 },
         counts: Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, finiteNumber(value)])),
+        skills: {
+          enabled: skillsInfo.enabled,
+          harvested: skillsInfo.harvested,
+          added: skillsInfo.added,
+          updated: skillsInfo.updated,
+          unchanged: skillsInfo.unchanged,
+          skipped: skillsInfo.skipped,
+          scope_total: skillsInfo.scope_total,
+          saved: skillsInfo.saved,
+          ...(skillsInfo.error === undefined ? {} : { error: skillsInfo.error }),
+          learned: skillsInfo.learned,
+        },
       }
     },
   })))
@@ -2497,8 +2599,8 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => ctx.commands.register({
     name: 'dispatch',
-    description: '开启/关闭多对话分发，查看当前开关与本会话的批次',
-    input: { hint: 'on | off | status' },
+    description: '开启/关闭多对话分发，查看当前开关与本会话的批次，或查看本工作区沉淀的可复用能力',
+    input: { hint: 'on | off | status | skills [关键词]' },
     handler({ rawInput, agent }) {
       const verb = String(rawInput || '').trim().toLowerCase()
       if (agent === undefined) return { kind: 'error', text: copy.needsSession }
@@ -2506,6 +2608,34 @@ export function apply(ctx, config = {}) {
 
       if (verb === 'status' || verb === '') {
         return { kind: 'success', text: statusText(agent) }
+      }
+      if (verb === 'skills' || verb.startsWith('skills ')) {
+        if (!skillsEnabled()) return { kind: 'success', text: copy.skillsDisabled }
+        let agentCwd
+        try {
+          agentCwd = path.resolve(cwdOf(agent))
+        } catch {
+          return { kind: 'error', text: copy.needsSession }
+        }
+        let workspaceId
+        try {
+          if (ctx.workspaceRegistry !== undefined && ctx.workspaceRegistry !== null && typeof ctx.workspaceRegistry.resolveBySession === 'function') {
+            const workspace = ctx.workspaceRegistry.resolveBySession(agent.id)
+            if (workspace !== undefined && workspace !== null) workspaceId = workspace.id
+          }
+        } catch {
+          workspaceId = undefined
+        }
+        const scope = scopeKeyFor({ workspaceId, cwd: agentCwd })
+        const ledger = loadSkillLedger(skillsFile())
+        const query = String(rawInput || '').trim().replace(/^skills\b/i, '').trim()
+        const items = selectSkills(ledger, { scope, cwd: agentCwd, query, limit: 15, now: Date.now(), ttlDays: skillsTtl() })
+        const total = ledger.scopes[scope] && Array.isArray(ledger.scopes[scope].skills) ? ledger.scopes[scope].skills.length : 0
+        const lines = [copy.skillsTitle(total)]
+        if (items.length === 0) lines.push(copy.skillsEmpty)
+        else for (const item of items) lines.push(copy.skillsLine(item.kind, item.name, item.summary, item.when, item.uses, item.artifact))
+        lines.push(copy.skillsHint)
+        return { kind: 'success', text: lines.join('\n') }
       }
       if (verb !== 'on' && verb !== 'off') {
         return { kind: 'error', text: copy.usage }

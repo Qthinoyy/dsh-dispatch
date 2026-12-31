@@ -71,7 +71,7 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 每支收到一份**自包含**任务包（开工时写进 `<cwd>/.dsh-dispatch/<dispatchId>/<branch>/task.md`，并作为首条消息投递）：
 
 - 目标、完成判据、**可写范围**、**不要碰**
-- 结果契约：`<branch>/result.json`，含 `status` / `target` / `summary` / `files` / `open`
+- 结果契约：`<branch>/result.json`，含 `status` / `target` / `summary` / `files` / `open` 与可选 `skills`（0.7.8 自愈自成长上报，见下）
 - 协作规则：只做自己这支；需要别支配合写进 `open`；卡住先写 `blocked`；被沙箱拒绝且确属完成目标所必需时，**无需等用户额外指示**，用同一工具带 `sandbox_permissions` + `justification` 重试一次申请提权（经审批桥回到发起对话由用户点卡片决定）；被拒/超时/无通道不得绕过，按 `blocked` 收尾；有人插话或改目标则收尾前按契约重写 `result.json`
 
 派发 = 先创建批次目录，再在状态里登记整批 `queued`（`maxBranches` 默认 16）→ `pump()` 按 `maxWorkers`（默认 4）开工：`create` → 写 task.md → `prompt(queue)` → `rename`。0.7.2 起（L5）先 `mkdir` 批次目录再写 state：目录创建失败会直接报错，不会留下 `status: running` 且分支全 `queued` 的孤儿批次。单个分支开工/投递失败会归档该会话、把该支标 `settled/failed` 并传递取消依赖者（不再让整批抛错，批次其余分支继续）。
@@ -151,6 +151,18 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 - `attachBranchToWorkspace(dispatch, sessionId)`：分支 `session.create({ cwd })` 成功后，按 `groupWorkspaceId` 取 workspace（取不到或旧批次没有该字段时按 `dispatch.cwd` 重新查找），调用 `workspace.attachSession(sessionId)` 把会话加入 Workspace 记账；不改会话 cwd/历史。`attachSession` 只写 workspace 的 `sessionIds`（`dsh-workspace` 实现），因此不影响运行中的 Agent。
 - 失败策略：缺少 0.4 workspace 接口（旧版 DSH）、无祖先 workspace、workspace 已删除、attach 抛错都静默退回 cwd-only 会话；分组是 best-effort，绝不让分支失败。旧批次尚未启动的排队分支在创建时会按同一规则补挂；已经存在的分支会话不回溯移动。
 - 测试：`verify-host` 85→89（子目录 cwd 创建并 attach；精确根目录仍走 `workspaceId` 且不重复 attach；attach 失败不阻断分支）；合计 **426** 全过。
+
+## 0.7.8 自愈自成长（能力上报 → 能力库 → 按需注入）
+
+- **目标**：分支完成后主动把可复用方法/脚本/模板/踩坑报到 result.json；插件持久化为 workspace 级能力库，并在之后同 scope 分支的任务包中按相关性注入少量条目，减少后续分支的重复读文件/重复验证/重复审计，降低重复 token 消耗。
+- **结果契约**：`buildTaskPayload` 在 `learnSkills !== false` 时把可选 `skills` 数组写入结果契约 JSON 示例，并加一条说明：最多 3 条、只报已验证可复用能力、`path` 必须在任务目录内且存在；`skillsEnabled:false` 时同时去掉字段、说明与历史能力注入。`skills` 不参与 `classifyResult` 的有效性判定（坏 skills 不使 result 变成 invalid）。
+- **能力库（lib/skills.js）**：scope key = `ws:<workspaceId|groupWorkspaceId>`，否则 `cwd:<真实路径>`；文件 `<state 目录>/skills.json`（默认 `$DSH_HOME/storages/dsh-dispatch/skills.json`），结构 `{version:1, scopes:{scope:{updatedAt, skills:[...]}}}`；条目 `{name,kind,summary,when,tags,evidence,path?,cwd?,source,createdAt,updatedAt,uses}`。`loadSkillLedger` 遇坏 JSON/非对象/超 2MiB 会把文件 rename 成 `.corrupt-<timestamp>` 再返回空库（自愈），写入用临时文件 + rename。
+- **收获（dispatch_collect 且 write=true、skillsEnabled）**：遍历 rows，只处理 `row.result.status==='done'` 且 `target!=='changed'|'aborted'`、且分支状态不是 failed/cancelled/queued 的结果；`normalizeSkill` 支持对象与字符串（字符串按 method），kind 限定 `method/skill/script/template/pitfall/check`（未知回退 method）；name ≤48、summary ≤240、when ≤160、tags ≤5；`path` 必须是任务 cwd 内相对路径且真实存在（越界/不存在/绝对值/超 2MiB 直接丢弃 path，保留能力主体）；同名（大小写不敏感）原地更新内容并刷新 updatedAt/source（自愈覆盖），完全未变计 unchanged；无效项计 skipped；每次收获先 TTL 淘汰（默认 90 天未更新）再按 uses/updatedAt 截断到 `skillsMaxPerScope`（默认 200）；无任何能力且原来无 scope 时不写文件。结果通过 collect 的 `skills` 对象与 REPORT「## 可复用能力」节返回。
+- **注入（startBranchTask）**：`capabilitiesForBranch` 读取能力库，按该支 `title+goal+acceptance` 与条目 `name+kind+tags` / `when+summary+evidence` 做 token 重叠计分（小写英文/数字 token + 中文 bigram；stop words 过滤），仅 lexical score>0 才参与，cwd 同路径 +2、同 workspace 内互为祖先 +1；按 score→uses→updatedAt 排序取 `skillsMaxInject`（默认 5，上限 12）；被选条目在写任务包前 `uses++`（同一次 spawn 的每个分支分别计数）；注入内容含 kind/name/summary/when/artifact（artifact 由 `artifactOf` 重新校验存在且在 cwd 内；不存在则不显示路径）。能力库为空/无命中时不注入，任务包为零额外内容；提示明确“先核对适用性，不适用忽略，不复述清单”。每段文本都被 `md()` 压平/截断，不能伪造新章节；能力条目全部来自 result.json 的字符串，按数据处理。
+- **可观测**：`dispatch_collect` 输出 `skills:{enabled,harvested,added,updated,unchanged,skipped,scope_total,saved,learned:[{kind,name,summary,when,artifact?}],error?}`；摘要仅在有新增/更新时追加“可复用技能 +A/更新 U（库 N 条）”；REPORT「## 可复用能力」列出最多 12 条；`/dispatch skills [关键词]` 列当前 scope 前 15 条（query 为空按 uses/updatedAt 排序）。
+- **配置与关闭**：`skillsEnabled`（默认 true）、`skillsMaxInject`（默认 5）、`skillsMaxPerScope`（默认 200）、`skillsTtlDays`（默认 90）。
+- **边界**：不联网、不自动执行/安装能力；能力只是提示，不替代测试/验证；不回溯移动已结束会话；旧批次若无 skills 字段不会被凭空生成；坏能力/坏库 best-effort 自愈不影响派发/收集；多 host 并发写能力库无跨进程锁（与 state 的 L3 限制一致，单 host 为主）。
+- **测试**：`verify-skills.mjs` 38 项；`verify-model` 114→120；`verify-host` 89→99；合计 **480** 全过。
 
 ## 复核修正（0.5.1：4 个独立复核代理后的加固）
 
