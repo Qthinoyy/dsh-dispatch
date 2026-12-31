@@ -1,5 +1,16 @@
 # 更新记录
 
+## 0.7.9
+
+> 分发者轻量协调守卫（lead guard）：把“分发者只做拆解/派发/改派/收集/汇报，重读/跑命令/审计交给分支或子代理”做成默认 POLICY 强建议 + 可配置的硬拦截。
+
+- **POLICY 强建议**：分发开启时明确要求——不要把主会话当执行工人；重读文件、反复跑 shell/构建/测试/项目审计交给分支或 subagent/subagent_fork；dispatch_wait 用长 timeout、少次调用，避免高频轮询 dispatch_status/dispatch_collect；历史已很长的分发者应新开主会话继续（能力库 skills.json 随 workspace 保留）。
+- **默认硬守卫 `leadGuard: 'block'`**：新增 `lib/lead-guard.js`，通过 DSH `ctx.tools.guard` 在派发前同步检查。仅当分发模式开启（`state.modes[agent.id] === true`）且本会话名下存在 running/queued 派发分支，拦截主会话重活工具 `ops_bash`、`ops_inspect_local_file`、`ops_grep`、`ops_glob`、`bash`、`pwsh`、`terminal_send`、`read`、`read_file`、`grep`、`glob`；拒绝原因列出活跃分支（最多 4 个），提示用 dispatch_spawn/dispatch_send 或 subagent/subagent_fork 委派，或先 `/dispatch off` 直接做（完成后 `/dispatch on`）。
+- **放行范围**：`dispatch_*`、`subagent`/`subagent_fork`/`send_message`、`apply_patch`/`edit`/`write`/`present`、其它会话/分支/子代理、分发者名下无活跃分支时、以及 `/dispatch off`；异常状态不误拦；旧版 DSH 无 `ctx.tools.guard` 时退回 POLICY 建议。守卫只读状态、不改 state、不占分支名额。
+- **配置**：新增 `leadGuard: 'block'`（默认）/ `'off'`（只关闭硬拦截，POLICY 建议仍生效）；README 默认配置示例已同步。
+- **测试**：新增 `scripts/verify-lead-guard.mjs` 12 项（配置开关、活跃分支判定、全部重活工具拦截、dispatch/subagent/编辑放行、非分发者/无活跃分支/异常输入不误拦）；`verify-host` 99→101（默认注册守卫、ops_bash 被拦、dispatch/subagent/apply_patch/分支放行）；smoke 10 / model 120 / skills 38 / lead-guard 12 / host 101 / queue 51 / bridge 47 / resilience 115 = **494** 全过。
+- **文档/发布**：README/DETAIL/DESIGN/INTERNAL-TEST/CHANGELOG 同步 0.7.9 与 494 项；package description 更新（含 lead guard，≤200 字符）；dist 内部测试说明同步。
+
 ## 0.7.8
 
 > 自愈自成长：分支完成后主动上报可复用能力 → 插件收进本地能力库 → 后续同工作区任务按相关性自动复用，减少重复读文件/重复验证/重复审计，降低重复 token 消耗。

@@ -29,6 +29,7 @@ assert.equal(typeof mod.apply, 'function', 'apply is exported')
 /* ------------------------------------------------------------ fake host */
 
 const tools = new Map()
+const toolGuards = []
 let section
 const commands = new Map()
 const calls = { created: [], prompts: [], renames: [], cancels: [], archived: [] }
@@ -93,7 +94,10 @@ const fakeWorkspaceChanges = {
 }
 
 const ctx = {
-  tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+  tools: {
+    register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) },
+    guard(fn) { toolGuards.push(fn); return () => { const index = toolGuards.indexOf(fn); if (index >= 0) toolGuards.splice(index, 1) } },
+  },
   systemPrompt: { section(def) { section = def; return () => {} } },
   commands: { register(def) { commands.set(def.name, def); return () => commands.delete(def.name) } },
   sessionController: {
@@ -307,6 +311,14 @@ ok('branches inherit the caller permission', permissionCalls.length === 2
   && spawned.branches.every(branch => branch.permission === 'applied'))
 ok('recorded with owner', readSaved().dispatches[spawned.dispatch_id].ownerSessionId === 'sess-A')
 ok('recorded status running', readSaved().dispatches[spawned.dispatch_id].status === 'running')
+const leadGuardReason = toolGuards[0] && toolGuards[0]({ name: 'ops_bash', agent: agentA })
+ok('lead guard is registered by default and denies heavy tools while branches are active', typeof leadGuardReason === 'string'
+  && leadGuardReason.includes('轻量协调') && leadGuardReason.includes('/dispatch off'))
+ok('lead guard leaves dispatch tools, subagents, integration edits and other sessions alone',
+  toolGuards[0]({ name: 'dispatch_status', agent: agentA }) === undefined
+  && toolGuards[0]({ name: 'subagent', agent: agentA }) === undefined
+  && toolGuards[0]({ name: 'apply_patch', agent: agentA }) === undefined
+  && toolGuards[0]({ name: 'ops_bash', agent: { id: spawned.branches[0].session_id } }) === undefined)
 
 /* permissions may narrow but never widen */
 cmd('dispatch').handler({ rawInput: 'on', agent: agentB })

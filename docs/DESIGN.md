@@ -152,6 +152,15 @@ v0 的处理（已实现）：**默认 `permission: 'inherit'`**——把发起�
 - 失败策略：缺少 0.4 workspace 接口（旧版 DSH）、无祖先 workspace、workspace 已删除、attach 抛错都静默退回 cwd-only 会话；分组是 best-effort，绝不让分支失败。旧批次尚未启动的排队分支在创建时会按同一规则补挂；已经存在的分支会话不回溯移动。
 - 测试：`verify-host` 85→89（子目录 cwd 创建并 attach；精确根目录仍走 `workspaceId` 且不重复 attach；attach 失败不阻断分支）；合计 **426** 全过。
 
+## 0.7.9 分发者轻量协调守卫（lead guard）
+
+- **问题**：分发者主会话自己做了大量重活（读文件、跑命令、反复项目审计），加上高频 status/wait 轮询，导致主会话日志/上下文快速膨胀；分支本身不会把历史倒进来，但主会话自己的执行历史会。
+- **两层**：① POLICY 增加强建议：分发者只做拆解、派发、改派、等待/收集、合并与汇报；重读/跑命令/构建测试/项目审计交给分支或 subagent；wait 长 timeout、少次调用；历史已长时新开分发者会话（能力库按 workspace 保留）。② 默认 `leadGuard: 'block'` 硬守卫。
+- **硬守卫实现（lib/lead-guard.js + ctx.tools.guard）**：DSH `tools.guard(fn)` 在 exec pre-execute 策略/审批之后、真正派发之前同步求值；返回字符串即拒绝并作为原因反馈给模型，返回 undefined 放行（宿主无 `guard` 时不注册，退回 POLICY 建议）。策略：仅当 `state.modes[agent.id] === true`、且 `state.dispatches` 中有 `ownerSessionId === agent.id` 的分支状态为 running 或 queued、且工具名属于重活集合时拒绝；异常状态一律放行（不误伤）。重活集合：`ops_bash`、`ops_inspect_local_file`、`ops_grep`、`ops_glob`、`bash`、`pwsh`、`terminal_send`、`read`、`read_file`、`grep`、`glob`。放行：`dispatch_*`、`subagent`/`subagent_fork`、`send_message`、`apply_patch`/`edit`/`write`/`present`、非分发者会话（其它会话/分支/子代理）、分发者名下无 running/queued 分支时、以及分发模式关闭/临时 `/dispatch off`。
+- **拒绝反馈**：列活跃分支（最多 4 个，其余计数）、说明“分发者只做轻量协调”，指示用 dispatch_spawn/dispatch_send 委派或用 subagent/subagent_fork，并明确 escape hatch：先 `/dispatch off` 直接做，完成后 `/dispatch on`；并说明分支/子代理不受限。
+- **配置**：`leadGuard: 'block'`（默认）或 `'off'`（关闭硬拦截，POLICY 建议仍生效）。守卫只读状态、不改状态、不占分支名额。
+- **测试**：新增 `verify-lead-guard.mjs` 12 项；`verify-host` 99→101；合计 **494** 全过。
+
 ## 0.7.8 自愈自成长（能力上报 → 能力库 → 按需注入）
 
 - **目标**：分支完成后主动把可复用方法/脚本/模板/踩坑报到 result.json；插件持久化为 workspace 级能力库，并在之后同 scope 分支的任务包中按相关性注入少量条目，减少后续分支的重复读文件/重复验证/重复审计，降低重复 token 消耗。

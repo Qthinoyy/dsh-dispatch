@@ -40,6 +40,7 @@ import {
   scopeKeyFor,
   selectSkills,
 } from './lib/skills.js'
+import { leadGuardDenial } from './lib/lead-guard.js'
 
 export const name = 'dsh-dispatch'
 export const inject = ['tools', 'systemPrompt', 'commands', 'sessionController', 'workspaceRegistry', 'workingDirectory', 'agents', 'connection']
@@ -58,6 +59,7 @@ const DEFAULTS = {
   skillsMaxInject: 5,
   skillsMaxPerScope: 200,
   skillsTtlDays: 90,
+  leadGuard: 'block',
   reservedPaths: ['package.json', 'cordis.patch.yml', 'pnpm-lock.yaml', 'package-lock.json', 'CHANGELOG.md', '.gitignore'],
 }
 
@@ -1494,6 +1496,15 @@ export function apply(ctx, config = {}) {
         return decision
       }
     }, { global: true, prepend: true })
+  }
+
+  // Lightweight-coordinator guard: when a dispatcher owns running/queued
+  // branches, deny heavy execution/read tools in the dispatcher session with
+  // an actionable reason. Branches/subagents and dispatch_* are unaffected;
+  // `/dispatch off` is the explicit escape hatch. Hosts without tools.guard
+  // simply rely on the POLICY guidance.
+  if (cfg.leadGuard === 'block' && ctx.tools !== undefined && ctx.tools !== null && typeof ctx.tools.guard === 'function') {
+    ctx.effect(() => ctx.tools.guard((exec) => leadGuardDenial(exec, readState(), { leadGuard: cfg.leadGuard })))
   }
 
   ctx.systemPrompt.section({

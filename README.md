@@ -113,7 +113,7 @@
 - 超时（`approvalTimeoutSeconds` 默认 900 秒）、分支请求 abort → 等待中的审批请求返回 `cancelled`（正常超时记 `decision=timeout`，fail closed；**正常超时不会强行 cancel 分支**，分支随宿主后续 `turn/end` 收敛）。只有发起会话里的卡片能点；过期后再点得到失效状态；非本插件分支的审批请求交还宿主原生应答者。**生命周期与重载（0.7.2，M1）**：只有本插件进程内仍有活等待者且未超时的 pending 审批才阻塞 reconcile；插件重载/宿主重启后遗留的 pending 审批已无等待者，会被 sweep 标为 `expired` / `timeout`——**先把分支结算为 `cancelled`（释放 `maxWorkers`、依赖者 `dependency_cancelled`），再 best-effort 异步 cancel 会话**（先结算后 cancel，避免宿主 cancel 触发的 `turn/end(aborted)` 抢先改写结果；cancel 挂起/失败也不会阻塞 pump/spawn）。已结算/已删除分支上的旧卡点击按 `expired`/`timeout` 处理，不再放行 `allowed-once`；坏数据记录（null/数组等）直接拒绝。**0.7.3 补充**：已 `settled/done` 的分支之后即使会话仍有晚到活动（晚到消息、子代理通知或有人点进去续写），`dispatch_status`/`dispatch_collect` 仍按 `done`/`idle` 报告，不再翻回 `running`/`still-running`。
 - 卡片按钮由 `client.js` 注册的 `dispatch-approval` 卡片 body 渲染（0.3.1 起）；页面没刷新时可能只看到代码块，刷新页面即可。**0.7.2 起（M2）**：插件端的 `dispatch-approval` kind 改为通过 `ctx.inject` 延迟注册——即使 `actionCards` 服务晚于插件就绪，也会在服务可用时注册，不再因一次性抓取导致按钮点击无处理器、只能等超时；`cards.register`/`record` 抛错均被兜住，不影响审批桥启动。
 - **系统 Toast 提醒（0.6.0）**：审批一进入 pending，就通过宿主 **`notify`** 工具发一条 Windows 系统通知——和「黑心包工头」卡住时走的同一路（`@local/dsh-desktop-kit` 的 Toast）。标题 `贪心包工头 · 待审批（分支 b1）`，正文含工具、原因、审批 id、批次，并提示回到发起对话点「允许一次 / 拒绝」。best-effort：`notify` 未安装/被关闭/执行失败/抛错都不影响审批桥；默认开，`approvalNotify: false` 可关。注意专注助手/系统通知关闭时 Windows 可能不显示横幅，进程侧无法确认用户是否看到；只有 `approval/request` 被桥接时才发，不会每次轮询重复响。
-- 配置：`approvalBridge: true`（默认开）、`approvalTimeoutSeconds: 900`、`approvalNotify: true`（默认开）；自愈自成长：`skillsEnabled: true`（默认开，false 同时关闭上报提示、能力库收获与注入）、`skillsMaxInject: 5`（每条任务包最多注入几条）、`skillsMaxPerScope: 200`、`skillsTtlDays: 90`。
+- 配置：`approvalBridge: true`（默认开）、`approvalTimeoutSeconds: 900`、`approvalNotify: true`（默认开）；自愈自成长：`skillsEnabled: true`（默认开，false 同时关闭上报提示、能力库收获与注入）、`skillsMaxInject: 5`（每条任务包最多注入几条）、`skillsMaxPerScope: 200`、`skillsTtlDays: 90`；分发者轻量协调：`leadGuard: block`（默认，`off` 关闭硬守卫，仅保留 POLICY 建议）。
 
 ## 安装
 
@@ -123,10 +123,10 @@
 dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch
 ```
 
-npm 已发布 **0.7.8**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
+npm 已发布 **0.7.9**；若刚发布 24 小时内装不到最新版，显式带版本号（DSH 内置 pnpm 默认跳过发布未满 24h 的版本）：
 
 ```
-dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.8
+dsh plugin --profile <你的 profile> add @ouyangqiusheng/dsh-dispatch@0.7.9
 ```
 
 GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<https://github.com/Qthinoyy/dsh-dispatch/releases>
@@ -134,7 +134,7 @@ GitHub 仓库：<https://github.com/Qthinoyy/dsh-dispatch> · Release 列表：<
 ### 从 tgz / Release 资产安装
 
 ```
-dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.8.tgz
+dsh plugin --profile <你的 profile> add <路径>/ouyangqiusheng-dsh-dispatch-0.7.9.tgz
 ```
 
 装完在插件页确认它已启用（或把包名加入该 profile 的 `dsh.profile.bundles`），然后重启 profile 或让插件管理器热加载。
@@ -164,6 +164,7 @@ config:
   skillsMaxInject: 5
   skillsMaxPerScope: 200
   skillsTtlDays: 90
+  leadGuard: block
   stalledSeconds: 90
   hungSeconds: 300
   reservedPaths:
@@ -177,6 +178,16 @@ config:
 ```
 
 测试：包内自带 `test/` 与 `scripts/`，装好后在包目录跑 `npm test`。内部验收清单见包内 [docs/INTERNAL-TEST.md](docs/INTERNAL-TEST.md)（开发工作区 `dist/贪心的包工头-内部测试说明.md` 为同一份同步副本，不随 npm 包发布）。
+
+## 0.7.9 分发者轻量协调守卫（lead guard）
+
+> 分发者只做轻量协调：拆解、派发、改派、等待/收集、合并与汇报；重读文件、跑 shell/构建/测试、反复项目审计交给分支或 subagent。避免分发者主会话像执行工人一样越做越大。
+
+- **默认 POLICY 约束**：分发开启时的系统提示明确要求——重读文件、反复跑命令/项目审计交给分支或 `subagent`/`subagent_fork`；`dispatch_wait` 用较长 timeout、少次调用，别高频轮询 status/collect；主会话历史已经很长时新开分发者会话继续，能力库 `skills.json` 随 workspace 保留，不用背着旧上下文。
+- **默认硬守卫（`leadGuard: 'block'`）**：当本会话分发模式开启、且名下存在 **running/queued 的派发分支**时，插件通过宿主 `ctx.tools.guard` 在派发前拦截主会话的重活工具：`ops_bash`、`ops_inspect_local_file`、`ops_grep`、`ops_glob`、`bash`、`pwsh`、`terminal_send`、`read`、`read_file`、`grep`、`glob`；返回原因并提示把工作交给分支或子代理，或先 `/dispatch off` 自己做完再开。
+- **不受限**：`dispatch_*` 工具、`subagent`/`subagent_fork`、`apply_patch`/`edit`/`write` 等整合编辑、非本会话（其它会话/分支/子代理）、名下没有活跃分支时、以及 `/dispatch off` 期间；分支自己的工具调用也不会被拦。旧版 DSH 没有 `ctx.tools.guard` 时自动退回 POLICY 建议。
+- **关闭守卫**：`leadGuard: 'off'` 只关闭硬拦截，POLICY 轻量协调建议仍在。
+- **测试**：新增 `scripts/verify-lead-guard.mjs` 12 项（开关、活跃分支判定、重活拦截、dispatch/subagent/编辑放行、非分发者/无活跃分支/异常数据不误拦）；`verify-host` 99→101（默认注册守卫、拦截 ops_bash、放行 dispatch_status/subagent/apply_patch/分支）；合计 **494** 全过。
 
 ## 0.7.8 自愈自成长：分支完成后主动上报可复用能力
 
